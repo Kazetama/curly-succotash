@@ -1,7 +1,7 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { Html } from '@react-three/drei';
 import * as THREE from 'three';
+import { audio } from '../audio';
 
 function lerpAngle(current, target, factor) {
   let diff = target - current;
@@ -10,14 +10,117 @@ function lerpAngle(current, target, factor) {
   return current + diff * factor;
 }
 
-export default function BlockyCharacter({
+// Shared geometries across all character instances to minimize GPU buffers
+const GEO = {
+  shoe: new THREE.BoxGeometry(0.16, 0.12, 0.26),
+  leg: new THREE.BoxGeometry(0.16, 0.62, 0.18),
+  thigh: new THREE.BoxGeometry(0.16, 0.42, 0.17),
+  shin: new THREE.BoxGeometry(0.15, 0.36, 0.16),
+  sitShoe: new THREE.BoxGeometry(0.16, 0.11, 0.24),
+  torso: new THREE.BoxGeometry(0.46, 0.58, 0.24),
+  arm: new THREE.BoxGeometry(0.14, 0.54, 0.15),
+  hand: new THREE.BoxGeometry(0.12, 0.12, 0.12),
+  neck: new THREE.BoxGeometry(0.14, 0.1, 0.14),
+  head: new THREE.BoxGeometry(0.34, 0.34, 0.34),
+  hairTop: new THREE.BoxGeometry(0.365, 0.14, 0.37),
+  hairBack: new THREE.BoxGeometry(0.36, 0.24, 0.06),
+  eye: new THREE.BoxGeometry(0.045, 0.045, 0.01),
+};
+
+// Cached 3D Sprite textures for nameplates (zero per-frame DOM reflow)
+const nameplateCache = new Map();
+
+function getNameplateTexture(name, talked, isTarget, showBadge) {
+  const key = `${name}_${talked ? 1 : 0}_${isTarget ? 1 : 0}_${showBadge ? 1 : 0}`;
+  const cached = nameplateCache.get(key);
+  if (cached) return cached;
+
+  const w = 256;
+  const h = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.font = 'bold 26px "Segoe UI", system-ui, sans-serif';
+  const textWidth = ctx.measureText(name).width;
+  const badgeExtra = showBadge ? 42 : 0;
+  const pillW = Math.min(w - 8, Math.max(104, textWidth + 36 + badgeExtra));
+  const pillH = 46;
+  const x = (w - pillW) / 2;
+  const y = (h - pillH) / 2;
+  const r = 12;
+
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + pillW - r, y);
+  ctx.quadraticCurveTo(x + pillW, y, x + pillW, y + r);
+  ctx.lineTo(x + pillW, y + pillH - r);
+  ctx.quadraticCurveTo(x + pillW, y + pillH, x + pillW - r, y + pillH);
+  ctx.lineTo(x + r, y + pillH);
+  ctx.quadraticCurveTo(x, y + pillH, x, y + pillH - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+
+  ctx.fillStyle = isTarget ? 'rgba(38, 26, 16, 0.94)' : 'rgba(16, 12, 10, 0.8)';
+  ctx.fill();
+  ctx.lineWidth = isTarget ? 3 : 2;
+  ctx.strokeStyle = isTarget ? '#f2b149' : 'rgba(255, 255, 255, 0.28)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f6efe7';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = showBadge ? 'left' : 'center';
+  const textX = showBadge ? x + 16 : w / 2;
+  ctx.fillText(name, textX, h / 2 + 1);
+
+  if (showBadge) {
+    const bx = x + pillW - 22;
+    const by = h / 2;
+    ctx.beginPath();
+    ctx.arc(bx, by, 13, 0, Math.PI * 2);
+    ctx.fillStyle = talked ? '#5ea873' : '#e59a4c';
+    ctx.fill();
+
+    ctx.fillStyle = talked ? '#0e1e13' : '#1c1209';
+    ctx.font = 'bold 19px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(talked ? '✓' : '!', bx, by + 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  nameplateCache.set(key, tex);
+  return tex;
+}
+
+function CharMat({ simple, roughness, metalness, ...props }) {
+  if (simple) {
+    return <meshLambertMaterial {...props} />;
+  }
+  return <meshStandardMaterial roughness={roughness} metalness={metalness} {...props} />;
+}
+
+const BlockyCharacter = React.memo(function BlockyCharacter({
   character,
   talked,
   isTarget,
-  isInteracting,
+  isFocused,
   isSpeaking,
+  isCinematic,
   horrorMode,
+  walkTarget,
+  livePosRef,
+  quality,
 }) {
+  const simple = quality?.simpleMaterials ?? true;
+  const enableShadows = Boolean(quality?.shadows);
+
   const groupRef = useRef();
   const torsoRef = useRef();
   const headRef = useRef();
@@ -25,91 +128,183 @@ export default function BlockyCharacter({
   const rightArmRef = useRef();
   const leftLegRef = useRef();
   const rightLegRef = useRef();
+  const worldPosRef = useRef(new THREE.Vector3());
+  const walkCycleRef = useRef(0);
 
   const phaseOffset = useRef(Math.random() * Math.PI * 2);
   const isSitting = character.activity === 'tea_sit';
 
-  useFrame(({ clock, camera }) => {
-    const t = clock.getElapsedTime() + phaseOffset.current;
+  // Preserve live position if Canvas remounts mid-game (e.g. quality switch)
+  useEffect(() => {
     if (!groupRef.current) return;
+    if (livePosRef?.current && livePosRef.current.lengthSq() > 0) {
+      groupRef.current.position.copy(livePosRef.current);
+    }
+  }, [livePosRef]);
 
-    // 1. Body rotation: ONLY turn toward Tama when interacting / speaking!
-    // Otherwise stay oriented toward their activity!
-    const worldPos = new THREE.Vector3();
-    groupRef.current.getWorldPosition(worldPos);
-    const angleToPlayer = Math.atan2(
-      camera.position.x - worldPos.x,
-      camera.position.z - worldPos.z
+  const nameplateTex = useMemo(() => {
+    if (horrorMode || isCinematic) return null;
+    return getNameplateTexture(
+      character.name,
+      talked,
+      isTarget,
+      character.id !== 'dimas'
     );
+  }, [character.name, character.id, talked, isTarget, horrorMode, isCinematic]);
 
-    if (isInteracting || isSpeaking) {
-      if (!isSitting) {
-        groupRef.current.rotation.y = lerpAngle(groupRef.current.rotation.y, angleToPlayer, 0.1);
+  useFrame(({ clock, camera }, delta) => {
+    if (!groupRef.current) return;
+    const dt = Math.min(delta, 0.05);
+    const t = clock.getElapsedTime() + phaseOffset.current;
+
+    // 0. Optional scripted walk-in (used when Dimas strides through the doorway)
+    let isWalking = false;
+    if (walkTarget && !isSitting) {
+      const dx = walkTarget[0] - groupRef.current.position.x;
+      const dz = walkTarget[2] - groupRef.current.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.04) {
+        isWalking = true;
+        const speed = 2.05;
+        const step = Math.min(dist, speed * dt);
+        groupRef.current.position.x += (dx / dist) * step;
+        groupRef.current.position.z += (dz / dist) * step;
+        walkCycleRef.current += dt * 9.5;
+        audio.playFootstep(false);
+      } else {
+        groupRef.current.position.x = walkTarget[0];
+        groupRef.current.position.z = walkTarget[2];
       }
-      if (headRef.current) {
-        const relAngle = isSitting
-          ? Math.max(-1.05, Math.min(1.05, Math.atan2(Math.sin(angleToPlayer - character.rotationY), Math.cos(angleToPlayer - character.rotationY))))
-          : 0;
-        headRef.current.rotation.y = THREE.MathUtils.lerp(headRef.current.rotation.y, relAngle, 0.14);
-        headRef.current.rotation.x = THREE.MathUtils.lerp(
-          headRef.current.rotation.x,
-          isSpeaking ? Math.sin(t * 9) * 0.06 : 0,
-          0.15
-        );
-      }
-    } else {
-      // Return smoothly to default activity orientation
-      groupRef.current.rotation.y = lerpAngle(groupRef.current.rotation.y, character.rotationY, 0.06);
     }
 
-    // 2. Active Animations (Speaking vs Activity)
+    if (livePosRef?.current) {
+      livePosRef.current.copy(groupRef.current.position);
+    }
+
+    // Leg swing animation during walk-in (or smooth settle)
+    if (!isSitting && leftLegRef.current && rightLegRef.current) {
+      if (isWalking) {
+        const swing = Math.sin(walkCycleRef.current) * 0.48;
+        leftLegRef.current.rotation.x = swing;
+        rightLegRef.current.rotation.x = -swing;
+      } else {
+        const settle = 1 - Math.exp(-10 * dt);
+        leftLegRef.current.rotation.x *= 1 - settle;
+        rightLegRef.current.rotation.x *= 1 - settle;
+      }
+    }
+
     const baseTorsoY = isSitting ? 0.82 : 1.02;
 
-    if (isInteracting || isSpeaking) {
-      // Lively talking gesture!
-      if (torsoRef.current) {
-        torsoRef.current.position.y = baseTorsoY + Math.sin(t * 4.5) * 0.018;
-        torsoRef.current.rotation.x = THREE.MathUtils.lerp(torsoRef.current.rotation.x, 0, 0.12);
-        torsoRef.current.rotation.z = THREE.MathUtils.lerp(
-          torsoRef.current.rotation.z,
-          isSpeaking ? Math.sin(t * 3.8) * 0.04 : 0,
-          0.12
+    if (isWalking) {
+      if (walkTarget) {
+        const walkAngle = Math.atan2(
+          walkTarget[0] - groupRef.current.position.x,
+          walkTarget[2] - groupRef.current.position.z
         );
+        if (Math.hypot(walkTarget[0] - groupRef.current.position.x, walkTarget[2] - groupRef.current.position.z) > 0.08) {
+          groupRef.current.rotation.y = lerpAngle(groupRef.current.rotation.y, walkAngle, 0.16);
+        }
+      }
+      if (torsoRef.current) {
+        torsoRef.current.position.y = baseTorsoY + Math.abs(Math.sin(walkCycleRef.current)) * 0.04;
+        torsoRef.current.rotation.x = 0.08;
+        torsoRef.current.rotation.z = Math.sin(walkCycleRef.current) * 0.03;
+      }
+      if (headRef.current) {
+        headRef.current.rotation.x = 0;
+        headRef.current.rotation.y = 0;
       }
       if (leftArmRef.current && rightArmRef.current) {
-        const speakWave = isSpeaking ? Math.sin(t * 7.5) * 0.35 : 0;
-        leftArmRef.current.rotation.x = THREE.MathUtils.lerp(leftArmRef.current.rotation.x, -0.35 + speakWave, 0.14);
-        leftArmRef.current.rotation.z = THREE.MathUtils.lerp(leftArmRef.current.rotation.z, 0.14, 0.12);
-        rightArmRef.current.rotation.x = THREE.MathUtils.lerp(rightArmRef.current.rotation.x, -0.45 - speakWave, 0.14);
-        rightArmRef.current.rotation.z = THREE.MathUtils.lerp(rightArmRef.current.rotation.z, -0.14, 0.12);
+        const swing = Math.sin(walkCycleRef.current) * 0.42;
+        leftArmRef.current.rotation.x = -swing;
+        leftArmRef.current.rotation.z = 0.1;
+        rightArmRef.current.rotation.x = -0.35 + swing * 0.5;
+        rightArmRef.current.rotation.z = -0.1;
       }
       return;
     }
 
-    // 3. Unique Autonomous Activities (not staring at player!)
+    // 1. Body rotation: turn toward camera/player when focused or speaking
+    groupRef.current.getWorldPosition(worldPosRef.current);
+    const angleToPlayer = Math.atan2(
+      camera.position.x - worldPosRef.current.x,
+      camera.position.z - worldPosRef.current.z
+    );
+
+    if (isFocused || isSpeaking) {
+      if (!isSitting) {
+        groupRef.current.rotation.y = lerpAngle(groupRef.current.rotation.y, angleToPlayer, 1 - Math.exp(-7 * dt));
+      }
+      if (headRef.current) {
+        const relAngle = isSitting
+          ? Math.max(
+              -1.05,
+              Math.min(
+                1.05,
+                Math.atan2(
+                  Math.sin(angleToPlayer - character.rotationY),
+                  Math.cos(angleToPlayer - character.rotationY)
+                )
+              )
+            )
+          : 0;
+        headRef.current.rotation.y = THREE.MathUtils.lerp(headRef.current.rotation.y, relAngle, 0.15);
+        headRef.current.rotation.x = THREE.MathUtils.lerp(
+          headRef.current.rotation.x,
+          isSpeaking ? Math.sin(t * 10.5) * 0.065 : Math.sin(t * 2.0) * 0.015,
+          0.16
+        );
+      }
+    } else {
+      groupRef.current.rotation.y = lerpAngle(groupRef.current.rotation.y, character.rotationY, 0.06);
+    }
+
+    // 2. Active Animations (Speaking vs Listening/Focused)
+    if (isFocused || isSpeaking) {
+      if (torsoRef.current) {
+        torsoRef.current.position.y = baseTorsoY + Math.sin(t * (isSpeaking ? 4.8 : 2.1)) * (isSpeaking ? 0.018 : 0.01);
+        torsoRef.current.rotation.x = THREE.MathUtils.lerp(torsoRef.current.rotation.x, isSpeaking ? 0.03 : 0, 0.12);
+        torsoRef.current.rotation.z = THREE.MathUtils.lerp(
+          torsoRef.current.rotation.z,
+          isSpeaking ? Math.sin(t * 4.2) * 0.042 : 0,
+          0.12
+        );
+      }
+      if (leftArmRef.current && rightArmRef.current) {
+        const speakWave = isSpeaking ? Math.sin(t * 8.2) * 0.34 : 0;
+        const restLeft = isSpeaking ? -0.35 : -0.14;
+        const restRight = isSpeaking ? -0.45 : -0.18;
+        leftArmRef.current.rotation.x = THREE.MathUtils.lerp(leftArmRef.current.rotation.x, restLeft + speakWave, 0.14);
+        leftArmRef.current.rotation.z = THREE.MathUtils.lerp(leftArmRef.current.rotation.z, 0.12, 0.12);
+        rightArmRef.current.rotation.x = THREE.MathUtils.lerp(rightArmRef.current.rotation.x, restRight - speakWave, 0.14);
+        rightArmRef.current.rotation.z = THREE.MathUtils.lerp(rightArmRef.current.rotation.z, -0.12, 0.12);
+      }
+      return;
+    }
+
+    // 3. Autonomous Activities
     switch (character.activity) {
       case 'guitar': {
-        // Pepe strumming guitar & vibing to rhythm
         if (torsoRef.current) {
-          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 4.8) * 0.025;
-          torsoRef.current.rotation.z = Math.sin(t * 2.4) * 0.065;
+          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 3.8) * 0.02;
+          torsoRef.current.rotation.z = Math.sin(t * 1.9) * 0.05;
           torsoRef.current.rotation.x = 0.05;
         }
         if (headRef.current) {
-          headRef.current.rotation.x = 0.12 + Math.sin(t * 4.8) * 0.09;
-          headRef.current.rotation.y = Math.sin(t * 1.4) * 0.22;
+          headRef.current.rotation.x = 0.12 + Math.sin(t * 3.8) * 0.07;
+          headRef.current.rotation.y = Math.sin(t * 1.2) * 0.2;
         }
         if (leftArmRef.current && rightArmRef.current) {
           leftArmRef.current.rotation.x = -0.78;
           leftArmRef.current.rotation.z = -0.35;
-          rightArmRef.current.rotation.x = -0.68 + Math.sin(t * 10.5) * 0.24;
+          rightArmRef.current.rotation.x = -0.68 + Math.sin(t * 8.2) * 0.2;
           rightArmRef.current.rotation.z = 0.28;
         }
         break;
       }
 
       case 'map': {
-        // Regi leaning forward examining & pointing across mountain contour map
         if (torsoRef.current) {
           torsoRef.current.position.y = baseTorsoY - 0.03 + Math.sin(t * 1.8) * 0.012;
           torsoRef.current.rotation.x = 0.22;
@@ -122,107 +317,100 @@ export default function BlockyCharacter({
         if (leftArmRef.current && rightArmRef.current) {
           leftArmRef.current.rotation.x = -0.65;
           leftArmRef.current.rotation.z = 0.08;
-          rightArmRef.current.rotation.x = -0.95 + Math.sin(t * 2.6) * 0.14;
-          rightArmRef.current.rotation.z = -0.15 + Math.cos(t * 1.6) * 0.16;
+          rightArmRef.current.rotation.x = -0.95 + Math.sin(t * 2.4) * 0.12;
+          rightArmRef.current.rotation.z = -0.15 + Math.cos(t * 1.5) * 0.14;
         }
         break;
       }
 
       case 'camera': {
-        // Aldi inspecting archive shelf & adjusting camera
         if (torsoRef.current) {
-          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 2.1) * 0.015;
+          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 2.1) * 0.014;
           torsoRef.current.rotation.x = 0.06;
           torsoRef.current.rotation.z = 0;
         }
         if (headRef.current) {
-          headRef.current.rotation.x = -0.06 + Math.sin(t * 1.2) * 0.16;
-          headRef.current.rotation.y = Math.sin(t * 0.85) * 0.35;
+          headRef.current.rotation.x = -0.06 + Math.sin(t * 1.2) * 0.15;
+          headRef.current.rotation.y = Math.sin(t * 0.85) * 0.32;
         }
         if (leftArmRef.current && rightArmRef.current) {
           leftArmRef.current.rotation.x = -0.88;
           leftArmRef.current.rotation.z = -0.22;
-          rightArmRef.current.rotation.x = -0.92 + Math.sin(t * 2.2) * 0.08;
+          rightArmRef.current.rotation.x = -0.92 + Math.sin(t * 2.0) * 0.08;
           rightArmRef.current.rotation.z = 0.22;
         }
         break;
       }
 
       case 'clipboard': {
-        // Nadia writing notes on clipboard while scanning the mading
         if (torsoRef.current) {
           torsoRef.current.position.y = baseTorsoY + Math.sin(t * 2.2) * 0.012;
           torsoRef.current.rotation.x = 0.05;
           torsoRef.current.rotation.z = 0;
         }
         if (headRef.current) {
-          // Alternating looking up at mading & down at clipboard
-          headRef.current.rotation.x = Math.sin(t * 1.1) > 0 ? -0.18 : 0.25;
-          headRef.current.rotation.y = Math.sin(t * 0.9) * 0.25;
+          headRef.current.rotation.x = Math.sin(t * 1.1) > 0 ? -0.18 : 0.24;
+          headRef.current.rotation.y = Math.sin(t * 0.9) * 0.22;
         }
         if (leftArmRef.current && rightArmRef.current) {
           leftArmRef.current.rotation.x = -0.85;
           leftArmRef.current.rotation.z = -0.24;
-          rightArmRef.current.rotation.x = -0.78 + Math.sin(t * 9.5) * 0.08;
-          rightArmRef.current.rotation.z = 0.25 + Math.cos(t * 7.0) * 0.06;
+          rightArmRef.current.rotation.x = -0.78 + Math.sin(t * 9.0) * 0.07;
+          rightArmRef.current.rotation.z = 0.25 + Math.cos(t * 6.5) * 0.05;
         }
         break;
       }
 
       case 'vlog': {
-        // Salsa holding up phone & filming vlog near window
         if (torsoRef.current) {
-          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 3.4) * 0.02;
-          torsoRef.current.rotation.z = Math.sin(t * 1.7) * 0.05;
+          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 2.8) * 0.016;
+          torsoRef.current.rotation.z = Math.sin(t * 1.4) * 0.04;
           torsoRef.current.rotation.x = 0;
         }
         if (headRef.current) {
-          headRef.current.rotation.x = -0.08 + Math.sin(t * 3.0) * 0.06;
-          headRef.current.rotation.y = Math.sin(t * 1.5) * 0.22;
+          headRef.current.rotation.x = -0.06 + Math.sin(t * 2.2) * 0.05;
+          headRef.current.rotation.y = Math.sin(t * 1.3) * 0.24;
         }
         if (leftArmRef.current && rightArmRef.current) {
-          // Right hand holds smartphone up; left hand waves!
-          rightArmRef.current.rotation.x = -1.35 + Math.sin(t * 1.8) * 0.07;
+          rightArmRef.current.rotation.x = -1.3 + Math.sin(t * 1.6) * 0.06;
           rightArmRef.current.rotation.z = -0.1;
-          leftArmRef.current.rotation.x = -1.15;
-          leftArmRef.current.rotation.z = 0.35 + Math.sin(t * 7.2) * 0.22;
+          leftArmRef.current.rotation.x = -0.45;
+          leftArmRef.current.rotation.z = 0.14;
         }
         break;
       }
 
       case 'medkit': {
-        // Maya organizing first-aid supplies
         if (torsoRef.current) {
           torsoRef.current.position.y = baseTorsoY + Math.sin(t * 2.0) * 0.012;
           torsoRef.current.rotation.x = 0.14;
           torsoRef.current.rotation.z = 0;
         }
         if (headRef.current) {
-          headRef.current.rotation.x = 0.28;
-          headRef.current.rotation.y = Math.sin(t * 1.3) * 0.18;
+          headRef.current.rotation.x = 0.26;
+          headRef.current.rotation.y = Math.sin(t * 1.2) * 0.18;
         }
         if (leftArmRef.current && rightArmRef.current) {
           leftArmRef.current.rotation.x = -0.82;
           leftArmRef.current.rotation.z = -0.22;
-          rightArmRef.current.rotation.x = -0.88 + Math.sin(t * 3.5) * 0.16;
+          rightArmRef.current.rotation.x = -0.88 + Math.sin(t * 3.0) * 0.14;
           rightArmRef.current.rotation.z = 0.18;
         }
         break;
       }
 
       case 'tea_sit': {
-        // Ririn sitting on sofa sipping warm tea & glancing nervously toward window
         if (torsoRef.current) {
           torsoRef.current.position.y = baseTorsoY + Math.sin(t * 1.9) * 0.01;
-          torsoRef.current.rotation.x = 0.04;
+          torsoRef.current.rotation.x = 0.06;
           torsoRef.current.rotation.z = 0;
         }
         if (headRef.current) {
-          headRef.current.rotation.x = 0.08;
+          headRef.current.rotation.x = 0.1;
           headRef.current.rotation.y = Math.sin(t * 0.65) * 0.45;
         }
         if (leftArmRef.current && rightArmRef.current) {
-          const sip = Math.max(0, Math.sin(t * 0.9)) * 0.42;
+          const sip = Math.max(0, Math.sin(t * 0.85)) * 0.36;
           rightArmRef.current.rotation.x = -0.75 - sip;
           rightArmRef.current.rotation.z = 0.18;
           leftArmRef.current.rotation.x = -0.45;
@@ -232,20 +420,19 @@ export default function BlockyCharacter({
       }
 
       case 'brochure': {
-        // Dimas enthusiastically gesturing with expedition brochure
         if (torsoRef.current) {
-          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 3.5) * 0.018;
-          torsoRef.current.rotation.x = 0;
-          torsoRef.current.rotation.z = Math.sin(t * 2.2) * 0.04;
+          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 3.1) * 0.016;
+          torsoRef.current.rotation.x = 0.03;
+          torsoRef.current.rotation.z = Math.sin(t * 2.0) * 0.03;
         }
         if (headRef.current) {
-          headRef.current.rotation.y = Math.sin(t * 2.0) * 0.25;
+          headRef.current.rotation.y = Math.sin(t * 1.7) * 0.22;
           headRef.current.rotation.x = 0;
         }
         if (leftArmRef.current && rightArmRef.current) {
-          rightArmRef.current.rotation.x = -1.05 + Math.sin(t * 4.5) * 0.18;
+          rightArmRef.current.rotation.x = -0.92 + Math.sin(t * 3.8) * 0.14;
           rightArmRef.current.rotation.z = -0.1;
-          leftArmRef.current.rotation.x = -0.45 + Math.cos(t * 3.8) * 0.15;
+          leftArmRef.current.rotation.x = -0.3 + Math.cos(t * 3.2) * 0.1;
           leftArmRef.current.rotation.z = 0.15;
         }
         break;
@@ -263,9 +450,9 @@ export default function BlockyCharacter({
       rotation={[0, character.rotationY, 0]}
     >
       {/* Subtle floor highlight ring when targeted */}
-      {isTarget && (
+      {isTarget && !isCinematic && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
-          <ringGeometry args={[0.42, 0.52, 28]} />
+          <ringGeometry args={[0.42, 0.52, 20]} />
           <meshBasicMaterial color={horrorMode ? '#7bc4de' : '#f2b149'} transparent opacity={0.85} />
         </mesh>
       )}
@@ -273,119 +460,105 @@ export default function BlockyCharacter({
       {/* Legs & Shoes (Sitting vs Standing) */}
       {isSitting ? (
         <group position={[0, 0.34, 0.18]}>
-          {/* Thighs forward */}
-          <mesh position={[-0.12, 0.14, 0.05]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <boxGeometry args={[0.16, 0.42, 0.17]} />
-            <meshStandardMaterial color={character.pantsColor} roughness={0.85} />
+          <mesh geometry={GEO.thigh} position={[-0.12, 0.14, 0.05]} rotation={[Math.PI / 2, 0, 0]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.pantsColor} roughness={0.85} />
           </mesh>
-          <mesh position={[0.12, 0.14, 0.05]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <boxGeometry args={[0.16, 0.42, 0.17]} />
-            <meshStandardMaterial color={character.pantsColor} roughness={0.85} />
+          <mesh geometry={GEO.thigh} position={[0.12, 0.14, 0.05]} rotation={[Math.PI / 2, 0, 0]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.pantsColor} roughness={0.85} />
           </mesh>
-          {/* Lower legs down */}
-          <mesh position={[-0.12, -0.08, 0.24]} castShadow>
-            <boxGeometry args={[0.15, 0.36, 0.16]} />
-            <meshStandardMaterial color={character.pantsColor} roughness={0.85} />
+          <mesh geometry={GEO.shin} position={[-0.12, -0.08, 0.24]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.pantsColor} roughness={0.85} />
           </mesh>
-          <mesh position={[0.12, -0.08, 0.24]} castShadow>
-            <boxGeometry args={[0.15, 0.36, 0.16]} />
-            <meshStandardMaterial color={character.pantsColor} roughness={0.85} />
+          <mesh geometry={GEO.shin} position={[0.12, -0.08, 0.24]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.pantsColor} roughness={0.85} />
           </mesh>
-          {/* Shoes */}
-          <mesh position={[-0.12, -0.27, 0.28]} castShadow>
-            <boxGeometry args={[0.16, 0.11, 0.24]} />
-            <meshStandardMaterial color="#1c1917" roughness={0.85} />
+          <mesh geometry={GEO.sitShoe} position={[-0.12, -0.27, 0.28]} castShadow={enableShadows}>
+            <CharMat simple={simple} color="#1c1917" roughness={0.85} />
           </mesh>
-          <mesh position={[0.12, -0.27, 0.28]} castShadow>
-            <boxGeometry args={[0.16, 0.11, 0.24]} />
-            <meshStandardMaterial color="#1c1917" roughness={0.85} />
+          <mesh geometry={GEO.sitShoe} position={[0.12, -0.27, 0.28]} castShadow={enableShadows}>
+            <CharMat simple={simple} color="#1c1917" roughness={0.85} />
           </mesh>
         </group>
       ) : (
         <group>
-          <mesh position={[-0.12, 0.06, 0.03]} castShadow receiveShadow>
-            <boxGeometry args={[0.16, 0.12, 0.26]} />
-            <meshStandardMaterial color="#1c1917" roughness={0.85} />
-          </mesh>
-          <mesh position={[0.12, 0.06, 0.03]} castShadow receiveShadow>
-            <boxGeometry args={[0.16, 0.12, 0.26]} />
-            <meshStandardMaterial color="#1c1917" roughness={0.85} />
-          </mesh>
-          <mesh ref={leftLegRef} position={[-0.12, 0.42, 0]} castShadow receiveShadow>
-            <boxGeometry args={[0.16, 0.62, 0.18]} />
-            <meshStandardMaterial color={character.pantsColor} roughness={0.85} />
-          </mesh>
-          <mesh ref={rightLegRef} position={[0.12, 0.42, 0]} castShadow receiveShadow>
-            <boxGeometry args={[0.16, 0.62, 0.18]} />
-            <meshStandardMaterial color={character.pantsColor} roughness={0.85} />
-          </mesh>
+          <group ref={leftLegRef} position={[-0.12, 0.72, 0]}>
+            <mesh geometry={GEO.leg} position={[0, -0.3, 0]} castShadow={enableShadows} receiveShadow={enableShadows}>
+              <CharMat simple={simple} color={character.pantsColor} roughness={0.85} />
+            </mesh>
+            <mesh geometry={GEO.shoe} position={[0, -0.66, 0.03]} castShadow={enableShadows} receiveShadow={enableShadows}>
+              <CharMat simple={simple} color="#1c1917" roughness={0.85} />
+            </mesh>
+          </group>
+          <group ref={rightLegRef} position={[0.12, 0.72, 0]}>
+            <mesh geometry={GEO.leg} position={[0, -0.3, 0]} castShadow={enableShadows} receiveShadow={enableShadows}>
+              <CharMat simple={simple} color={character.pantsColor} roughness={0.85} />
+            </mesh>
+            <mesh geometry={GEO.shoe} position={[0, -0.66, 0.03]} castShadow={enableShadows} receiveShadow={enableShadows}>
+              <CharMat simple={simple} color="#1c1917" roughness={0.85} />
+            </mesh>
+          </group>
         </group>
       )}
 
       {/* Upper Body Group */}
       <group ref={torsoRef} position={[0, isSitting ? 0.82 : 1.02, 0]}>
-        {/* Torso */}
-        <mesh castShadow receiveShadow>
-          <boxGeometry args={[0.46, 0.58, 0.24]} />
-          <meshStandardMaterial
+        <mesh geometry={GEO.torso} castShadow={enableShadows} receiveShadow={enableShadows}>
+          <CharMat
+            simple={simple}
             color={character.shirtColor}
             roughness={0.82}
-            emissive={isTarget ? character.shirtColor : '#000000'}
-            emissiveIntensity={isTarget ? 0.18 : 0}
+            emissive={isTarget && !isCinematic ? character.shirtColor : '#000000'}
+            emissiveIntensity={isTarget && !isCinematic ? 0.18 : 0}
           />
         </mesh>
 
         {/* Pepe's Acoustic Guitar Prop */}
-        {character.activity === 'guitar' && !isInteracting && (
+        {character.activity === 'guitar' && !isFocused && (
           <group position={[0.02, -0.06, 0.22]} rotation={[0.1, 0, -0.35]}>
-            <mesh castShadow>
+            <mesh castShadow={enableShadows}>
               <boxGeometry args={[0.36, 0.28, 0.11]} />
-              <meshStandardMaterial color="#b86b35" roughness={0.55} />
+              <CharMat simple={simple} color="#b86b35" roughness={0.55} />
             </mesh>
             <mesh position={[0.02, 0, 0.06]}>
-              <cylinderGeometry args={[0.055, 0.055, 0.02, 12]} />
-              <meshStandardMaterial color="#2b190d" />
+              <cylinderGeometry args={[0.055, 0.055, 0.02, 8]} />
+              <CharMat simple={simple} color="#2b190d" />
             </mesh>
-            <mesh position={[-0.36, 0.04, 0]} castShadow>
+            <mesh position={[-0.36, 0.04, 0]} castShadow={enableShadows}>
               <boxGeometry args={[0.42, 0.06, 0.04]} />
-              <meshStandardMaterial color="#4a2c16" roughness={0.65} />
+              <CharMat simple={simple} color="#4a2c16" roughness={0.65} />
             </mesh>
           </group>
         )}
 
         {/* Left Arm */}
         <group ref={leftArmRef} position={[-0.31, 0.18, 0]}>
-          <mesh position={[0, -0.22, 0]} castShadow>
-            <boxGeometry args={[0.14, 0.54, 0.15]} />
-            <meshStandardMaterial color={character.shirtColor} roughness={0.82} />
+          <mesh geometry={GEO.arm} position={[0, -0.22, 0]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.shirtColor} roughness={0.82} />
           </mesh>
-          <mesh position={[0, -0.52, 0]} castShadow>
-            <boxGeometry args={[0.12, 0.12, 0.12]} />
-            <meshStandardMaterial color={character.skinColor} roughness={0.75} />
+          <mesh geometry={GEO.hand} position={[0, -0.52, 0]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.skinColor} roughness={0.75} />
           </mesh>
 
-          {/* Nadia's Clipboard in Left Hand */}
           {character.activity === 'clipboard' && (
-            <mesh position={[0.04, -0.54, 0.14]} rotation={[0.45, 0, 0]} castShadow>
+            <mesh position={[0.04, -0.54, 0.14]} rotation={[0.45, 0, 0]} castShadow={enableShadows}>
               <boxGeometry args={[0.24, 0.3, 0.025]} />
-              <meshStandardMaterial color="#6e4a2e" roughness={0.75} />
+              <CharMat simple={simple} color="#6e4a2e" roughness={0.75} />
             </mesh>
           )}
 
-          {/* Maya's First-Aid Kit in Left Hand */}
           {character.activity === 'medkit' && (
             <group position={[0.14, -0.52, 0.15]}>
-              <mesh castShadow>
+              <mesh castShadow={enableShadows}>
                 <boxGeometry args={[0.28, 0.2, 0.16]} />
-                <meshStandardMaterial color="#ebeae6" roughness={0.5} />
+                <CharMat simple={simple} color="#ebeae6" roughness={0.5} />
               </mesh>
               <mesh position={[0, 0, 0.085]}>
                 <boxGeometry args={[0.1, 0.03, 0.01]} />
-                <meshStandardMaterial color="#c93636" />
+                <CharMat simple={simple} color="#c93636" />
               </mesh>
               <mesh position={[0, 0, 0.085]}>
                 <boxGeometry args={[0.03, 0.1, 0.01]} />
-                <meshStandardMaterial color="#c93636" />
+                <CharMat simple={simple} color="#c93636" />
               </mesh>
             </group>
           )}
@@ -393,103 +566,87 @@ export default function BlockyCharacter({
 
         {/* Right Arm */}
         <group ref={rightArmRef} position={[0.31, 0.18, 0]}>
-          <mesh position={[0, -0.22, 0]} castShadow>
-            <boxGeometry args={[0.14, 0.54, 0.15]} />
-            <meshStandardMaterial color={character.shirtColor} roughness={0.82} />
+          <mesh geometry={GEO.arm} position={[0, -0.22, 0]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.shirtColor} roughness={0.82} />
           </mesh>
-          <mesh position={[0, -0.52, 0]} castShadow>
-            <boxGeometry args={[0.12, 0.12, 0.12]} />
-            <meshStandardMaterial color={character.skinColor} roughness={0.75} />
+          <mesh geometry={GEO.hand} position={[0, -0.52, 0]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.skinColor} roughness={0.75} />
           </mesh>
 
-          {/* Salsa's Smartphone for Vlogging */}
           {character.activity === 'vlog' && (
             <group position={[0, -0.56, 0.1]} rotation={[0.3, 0, 0]}>
-              <mesh castShadow>
+              <mesh castShadow={enableShadows}>
                 <boxGeometry args={[0.09, 0.17, 0.018]} />
-                <meshStandardMaterial color="#1f2329" roughness={0.3} />
+                <CharMat simple={simple} color="#1f2329" roughness={0.3} />
               </mesh>
               <mesh position={[0, 0, -0.011]}>
                 <planeGeometry args={[0.075, 0.145]} />
-                <meshStandardMaterial color="#9ad5f5" emissive="#66b3e0" emissiveIntensity={1.1} />
+                <meshBasicMaterial color="#9ad5f5" />
               </mesh>
             </group>
           )}
 
-          {/* Aldi's Camera */}
           {character.activity === 'camera' && (
             <group position={[-0.14, -0.52, 0.14]}>
-              <mesh castShadow>
+              <mesh castShadow={enableShadows}>
                 <boxGeometry args={[0.2, 0.13, 0.12]} />
-                <meshStandardMaterial color="#212429" roughness={0.45} />
+                <CharMat simple={simple} color="#212429" roughness={0.45} />
               </mesh>
               <mesh position={[0, 0, 0.08]} rotation={[Math.PI / 2, 0, 0]}>
-                <cylinderGeometry args={[0.045, 0.045, 0.07, 12]} />
-                <meshStandardMaterial color="#111317" metalness={0.6} roughness={0.3} />
+                <cylinderGeometry args={[0.045, 0.045, 0.07, 8]} />
+                <CharMat simple={simple} color="#111317" metalness={0.6} roughness={0.3} />
               </mesh>
             </group>
           )}
 
-          {/* Ririn's Warm Tea Mug */}
           {character.activity === 'tea_sit' && (
-            <mesh position={[0, -0.52, 0.1]} castShadow>
-              <cylinderGeometry args={[0.055, 0.05, 0.11, 12]} />
-              <meshStandardMaterial color="#e8dec8" roughness={0.4} />
+            <mesh position={[0, -0.52, 0.1]} castShadow={enableShadows}>
+              <cylinderGeometry args={[0.055, 0.05, 0.11, 8]} />
+              <CharMat simple={simple} color="#e8dec8" roughness={0.4} />
             </mesh>
           )}
 
-          {/* Dimas's Mountain Expedition Brochure */}
           {character.activity === 'brochure' && (
-            <mesh position={[0, -0.55, 0.12]} rotation={[0.2, 0, 0.1]} castShadow>
+            <mesh position={[0, -0.55, 0.12]} rotation={[0.2, 0, 0.1]} castShadow={enableShadows}>
               <boxGeometry args={[0.22, 0.28, 0.015]} />
-              <meshStandardMaterial color="#f0d9b5" roughness={0.8} />
+              <CharMat simple={simple} color="#f0d9b5" roughness={0.8} />
             </mesh>
           )}
         </group>
 
         {/* Neck */}
-        <mesh position={[0, 0.33, 0]} castShadow>
-          <boxGeometry args={[0.14, 0.1, 0.14]} />
-          <meshStandardMaterial color={character.skinColor} roughness={0.75} />
+        <mesh geometry={GEO.neck} position={[0, 0.33, 0]} castShadow={enableShadows}>
+          <CharMat simple={simple} color={character.skinColor} roughness={0.75} />
         </mesh>
 
         {/* Head Group */}
         <group ref={headRef} position={[0, 0.53, 0]}>
-          <mesh castShadow receiveShadow>
-            <boxGeometry args={[0.34, 0.34, 0.34]} />
-            <meshStandardMaterial color={character.skinColor} roughness={0.72} />
+          <mesh geometry={GEO.head} castShadow={enableShadows} receiveShadow={enableShadows}>
+            <CharMat simple={simple} color={character.skinColor} roughness={0.72} />
           </mesh>
-          <mesh position={[0, 0.12, -0.02]} castShadow>
-            <boxGeometry args={[0.365, 0.14, 0.37]} />
-            <meshStandardMaterial color={character.hairColor} roughness={0.9} />
+          <mesh geometry={GEO.hairTop} position={[0, 0.12, -0.02]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.hairColor} roughness={0.9} />
           </mesh>
-          <mesh position={[0, 0.02, -0.16]} castShadow>
-            <boxGeometry args={[0.36, 0.24, 0.06]} />
-            <meshStandardMaterial color={character.hairColor} roughness={0.9} />
+          <mesh geometry={GEO.hairBack} position={[0, 0.02, -0.16]} castShadow={enableShadows}>
+            <CharMat simple={simple} color={character.hairColor} roughness={0.9} />
           </mesh>
-          {/* Eyes */}
-          <mesh position={[-0.075, 0.01, 0.174]}>
-            <boxGeometry args={[0.045, 0.045, 0.01]} />
-            <meshStandardMaterial color="#161414" roughness={0.3} />
+          <mesh geometry={GEO.eye} position={[-0.075, 0.01, 0.174]}>
+            <meshBasicMaterial color="#161414" />
           </mesh>
-          <mesh position={[0.075, 0.01, 0.174]}>
-            <boxGeometry args={[0.045, 0.045, 0.01]} />
-            <meshStandardMaterial color="#161414" roughness={0.3} />
+          <mesh geometry={GEO.eye} position={[0.075, 0.01, 0.174]}>
+            <meshBasicMaterial color="#161414" />
           </mesh>
         </group>
       </group>
 
-      {/* Clean Floating Nameplate */}
-      {!horrorMode && (
-        <Html position={[0, isSitting ? 1.85 : 2.04, 0]} center distanceFactor={6.5} style={{ pointerEvents: 'none' }}>
-          <div className={`npc-tag ${isTarget ? 'active' : ''} ${talked ? 'done' : ''}`}>
-            <span>{character.name}</span>
-            {character.id !== 'dimas' && (
-              <span className="npc-badge">{talked ? '✓' : '!'}</span>
-            )}
-          </div>
-        </Html>
+      {/* Lightweight 3D Sprite Nameplate (hidden during cutscenes & horror mode) */}
+      {!horrorMode && !isCinematic && nameplateTex && (
+        <sprite position={[0, isSitting ? 1.85 : 2.04, 0]} scale={[0.92, 0.23, 1]}>
+          <spriteMaterial map={nameplateTex} transparent depthWrite={false} />
+        </sprite>
       )}
     </group>
   );
-}
+});
+
+export default BlockyCharacter;
