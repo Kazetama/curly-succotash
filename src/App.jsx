@@ -3,22 +3,38 @@ import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import SecretariatRoom from './components/SecretariatRoom';
 import MountainPrologueScene from './components/MountainPrologueScene';
+import DepartureTruckScene from './components/DepartureTruckScene';
+import Chapter2BasecampScene from './components/Chapter2BasecampScene';
 import BlockyCharacter from './components/BlockyCharacter';
 import FirstPersonController from './components/FirstPersonController';
 import MobileControls from './components/MobileControls';
 import DialogueBox from './components/DialogueBox';
+import GateLockQTE from './components/GateLockQTE';
 import {
   CAMERA_SHOTS,
   CHARACTERS,
   DIMAS_CHARACTER,
   STORY_ITEMS,
 } from './storyData';
+import {
+  CH2_BOUNDS,
+  CH2_CHARACTER_LAYOUT,
+  CH2_ITEMS,
+  CH2_NPC_DIALOGUES,
+  CH2_OBSTACLES,
+  CH2_SHOTS,
+  CH2_SPAWN,
+  PAK_MAMAN,
+} from './chapter2Data';
 import { audio } from './audio';
 import {
   GRAPHICS_PRESETS,
   loadInitialQualityPreset,
   saveQualityPreset,
 } from './graphicsConfig';
+
+const ALL_SHOTS = { ...CAMERA_SHOTS, ...CH2_SHOTS };
+const REQUIRED_TALKS_FOR_DIMAS = 3;
 
 function detectTouchDevice() {
   if (typeof window === 'undefined') return false;
@@ -29,77 +45,98 @@ function detectTouchDevice() {
   );
 }
 
-const REQUIRED_TALKS_FOR_DIMAS = 3;
-
 export default function App() {
-  // Phases: 'title' | 'prologue' | 'intro' | 'explore' | 'meeting' | 'search_items' | 'seek_archive' | 'flashback_modal' | 'outro_cutscene' | 'outro'
+  // Bab 1: 'title' | 'prologue' | 'intro' | 'explore' | 'meeting' | 'search_items' | 'seek_archive' | 'flashback_modal' | 'outro_cutscene' | 'outro'
+  // Bab 2: 'ch2_depart_room' | 'ch2_truck' | 'ch2_arrive' | 'ch2_approach' | 'ch2_meeting' | 'ch2_search' | 'ch2_seek_gate' | 'ch2_gate_event' | 'ch2_qte' | 'ch2_ending' | 'ch2_outro'
   const [phase, setPhase] = useState('title');
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
   const [isMobileMode, setIsMobileMode] = useState(() => detectTouchDevice());
   const [flashlightOn, setFlashlightOn] = useState(false);
   const [audioOn, setAudioOn] = useState(true);
   const [horrorMode, setHorrorMode] = useState(false);
 
-  // World & story state
+  // Bab 1 world & story state
   const [doorOpen, setDoorOpen] = useState(false);
   const [dimasPresent, setDimasPresent] = useState(false);
   const [dimasWalking, setDimasWalking] = useState(false);
   const [talkedTo, setTalkedTo] = useState([]);
   const [collectedItems, setCollectedItems] = useState([]);
   const [archiveUnlocked, setArchiveUnlocked] = useState(false);
+  const [cluesInspected, setCluesInspected] = useState([]);
+  const [clueDetail, setClueDetail] = useState('');
+
+  // Bab 2 world & horror-event state
+  const [truckMode, setTruckMode] = useState('gate'); // 'gate' | 'ride' | 'stop'
+  const [ch2Items, setCh2Items] = useState([]);
+  const [ch2Talked, setCh2Talked] = useState([]);
+  const [ch2MamanPresent, setCh2MamanPresent] = useState(true);
+  const [ch2LanternOff, setCh2LanternOff] = useState(false);
+  const [ch2LanternDimmed, setCh2LanternDimmed] = useState(false);
+  const [ch2WindowOff, setCh2WindowOff] = useState(false);
+  const [ch2WindowShadow, setCh2WindowShadow] = useState(false);
+  const [ch2ForestScare, setCh2ForestScare] = useState(false);
+  const [ch2LookBackScare, setCh2LookBackScare] = useState(false);
+  const [ch2GateUnlocked, setCh2GateUnlocked] = useState(false);
+  const [ch2TenthShadow, setCh2TenthShadow] = useState(false);
+  const [ch2TruckLeaving, setCh2TruckLeaving] = useState(false);
+  const [ch2TurnedBack, setCh2TurnedBack] = useState(null);
+  const [ch2QteOutcome, setCh2QteOutcome] = useState(null);
+  const [spawnPose, setSpawnPose] = useState(null);
+
+  // Shared interaction & cinematic state
   const [targetObj, setTargetObj] = useState(null);
   const [interactingCharId, setInteractingCharId] = useState(null);
   const [isDialogueTyping, setIsDialogueTyping] = useState(false);
-
-  // Cinematic effects
   const [overrideShot, setOverrideShot] = useState(null);
   const [shakeEvent, setShakeEvent] = useState({ id: 0, intensity: 0 });
   const [flickerPulse, setFlickerPulse] = useState(0);
   const [fadeBlack, setFadeBlack] = useState(false);
+  const [screenFlash, setScreenFlash] = useState(null); // null | 'white' | 'red' | 'dark'
+  const [panicPulse, setPanicPulse] = useState(false);
   const [chapterCard, setChapterCard] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
-  const toastTimerRef = useRef(null);
-  const cutsceneTimersRef = useRef([]);
-  const chapterStartedRef = useRef(false);
 
-  // Shared live refs (zero re-render per frame)
-  const dimasPosRef = useRef(new THREE.Vector3(...DIMAS_CHARACTER.position));
-  const cameraStateRef = useRef(null);
-  const mobileInputRef = useRef({
-    moveX: 0,
-    moveY: 0,
-    lookDeltaX: 0,
-    lookDeltaY: 0,
-  });
+  // Shared story choice & journal
+  const [moralLabel, setMoralLabel] = useState('');
+  const [journal, setJournal] = useState([]);
+  const [journalOpen, setJournalOpen] = useState(false);
 
-  // Graphics preset & FPS state for low-end friendliness
+  // Graphics preset & FPS state
   const [hwProfile] = useState(() => loadInitialQualityPreset());
   const [qualityId, setQualityId] = useState(() => hwProfile.preset);
   const [fps, setFps] = useState(null);
   const quality = GRAPHICS_PRESETS[qualityId] || GRAPHICS_PRESETS.low;
 
-  // Dialogue queue state (callback & queue mirrored in refs to stay StrictMode-safe)
+  // Refs
+  const toastTimerRef = useRef(null);
+  const flashTimerRef = useRef(null);
+  const cutsceneTimersRef = useRef([]);
+  const chapterStartedRef = useRef(false);
+  const ch2ArrivedRef = useRef(false);
+  const dimasTriggeredRef = useRef(false);
+  const dimasPosRef = useRef(new THREE.Vector3(...DIMAS_CHARACTER.position));
+  const cameraStateRef = useRef(null);
+  const mobileInputRef = useRef({ moveX: 0, moveY: 0, lookDeltaX: 0, lookDeltaY: 0 });
+
+  // StrictMode-safe dialogue queue
   const [dialogueQueue, setDialogueQueue] = useState([]);
   const dialogueQueueRef = useRef([]);
   const dialogueCallbackRef = useRef(null);
-  const dimasTriggeredRef = useRef(false);
 
-  // Story choice & journal
-  const [moralLabel, setMoralLabel] = useState('');
-  const [journal, setJournal] = useState([]);
-  const [journalOpen, setJournalOpen] = useState(false);
+  const isBab2 = phase.startsWith('ch2_');
+  const isBab2Basecamp =
+    isBab2 && phase !== 'ch2_depart_room' && phase !== 'ch2_truck';
 
-  // 1998 Flashback clues
-  const [cluesInspected, setCluesInspected] = useState([]);
-  const [clueDetail, setClueDetail] = useState('');
-
-  const hasFlashlight = collectedItems.includes('flashlight');
+  const hasFlashlight = isBab2 || collectedItems.includes('flashlight');
   const hasArchiveKey = collectedItems.includes('archive_key');
-  const allItemsFound = collectedItems.length === STORY_ITEMS.length;
+  const allBab1ItemsFound = collectedItems.length === STORY_ITEMS.length;
+  const hasGateKey = ch2Items.includes('gate_key');
 
-  const tensionLevel =
-    phase === 'explore' || phase === 'intro' || phase === 'title'
-      ? Math.min(1, talkedTo.length >= 2 ? 1 : 0)
+  const tensionLevel = isBab2Basecamp
+    ? Math.min(4, ch2Items.length)
+    : phase === 'explore' || phase === 'intro' || phase === 'title'
+      ? talkedTo.length >= 2 ? 1 : 0
       : phase === 'meeting'
         ? 1
         : Math.min(4, 1 + Math.ceil((collectedItems.length / STORY_ITEMS.length) * 3));
@@ -114,46 +151,99 @@ export default function App() {
       phase === 'prologue' ||
       phase === 'intro' ||
       phase === 'meeting' ||
-      phase === 'outro_cutscene'
+      phase === 'outro_cutscene' ||
+      phase === 'ch2_depart_room' ||
+      phase === 'ch2_truck' ||
+      phase === 'ch2_arrive' ||
+      phase === 'ch2_meeting' ||
+      phase === 'ch2_gate_event' ||
+      phase === 'ch2_qte' ||
+      phase === 'ch2_ending'
   );
 
   const fpsEnabled =
-    (phase === 'explore' || phase === 'search_items' || phase === 'seek_archive') &&
+    (phase === 'explore' ||
+      phase === 'search_items' ||
+      phase === 'seek_archive' ||
+      phase === 'ch2_approach' ||
+      phase === 'ch2_search' ||
+      phase === 'ch2_seek_gate') &&
     !isCinematic &&
     !journalOpen;
 
-  // Pause continuous 3D loop when full-screen overlays cover the canvas
   const isScenePaused =
     phase === 'title' ||
     phase === 'flashback_modal' ||
     phase === 'outro' ||
+    phase === 'ch2_outro' ||
     journalOpen;
+
+  // Build Bab 2 friend character objects (Regi & Dimas gather near the gate once all 4 items are found)
+  const gatherAtGate =
+    phase === 'ch2_seek_gate' ||
+    phase === 'ch2_gate_event' ||
+    phase === 'ch2_qte' ||
+    phase === 'ch2_ending';
+
+  const ch2Friends = useMemo(() => {
+    const all = [...CHARACTERS, DIMAS_CHARACTER];
+    return all
+      .filter((c) => CH2_CHARACTER_LAYOUT[c.id])
+      .map((c) => {
+        const lay = CH2_CHARACTER_LAYOUT[c.id];
+        let position = lay.position;
+        let rotationY = lay.rotationY;
+        if (gatherAtGate && c.id === 'regi') {
+          position = [-0.95, 0, -8.65];
+          rotationY = 0.45;
+        } else if (gatherAtGate && c.id === 'dimas') {
+          position = [1.05, 0, -8.55];
+          rotationY = -0.45;
+        }
+        return {
+          ...c,
+          position,
+          rotationY,
+          activity: lay.activity,
+        };
+      });
+  }, [gatherAtGate]);
 
   // Resolve current cinematic camera shot
   const cameraShot = useMemo(() => {
     if (overrideShot) return overrideShot;
-    if (activeDialogue?.shot && CAMERA_SHOTS[activeDialogue.shot]) {
+    if (phase === 'ch2_qte') {
+      return { ...CH2_SHOTS.ch2_qte_lock, key: 'ch2_qte_lock', uid: 'ch2_qte_lock' };
+    }
+    if (activeDialogue?.shot && ALL_SHOTS[activeDialogue.shot]) {
       return {
-        ...CAMERA_SHOTS[activeDialogue.shot],
+        ...ALL_SHOTS[activeDialogue.shot],
         key: activeDialogue.shot,
         uid: activeDialogue.shotUid || activeDialogue.shot,
-        skipSaveFps: activeDialogue.skipSaveFps || false,
+        skipSaveFps:
+          activeDialogue.skipSaveFps ?? ALL_SHOTS[activeDialogue.shot].skipSaveFps ?? false,
       };
     }
     return null;
-  }, [overrideShot, activeDialogue]);
+  }, [overrideShot, phase, activeDialogue]);
 
-  // Helper utilities for cutscene timers, shake, flicker, toast
+  // Helper utilities
   const schedule = useCallback((fn, ms) => {
     const id = setTimeout(fn, ms);
     cutsceneTimersRef.current.push(id);
     return id;
   }, []);
 
+  const clearScheduled = useCallback(() => {
+    cutsceneTimersRef.current.forEach(clearTimeout);
+    cutsceneTimersRef.current = [];
+  }, []);
+
   useEffect(() => {
     return () => {
       cutsceneTimersRef.current.forEach(clearTimeout);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
     };
   }, []);
 
@@ -165,10 +255,44 @@ export default function App() {
     setFlickerPulse((n) => n + 1);
   }, []);
 
+  const triggerFlash = useCallback((kind = 'white', ms = 160) => {
+    setScreenFlash(kind);
+    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setScreenFlash(null), ms);
+  }, []);
+
   const showToast = useCallback((msg, duration = 2600) => {
     setToastMsg(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToastMsg(''), duration);
+  }, []);
+
+  // Fullscreen tracking & toggle
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    audio.playClick();
+    if (!document.fullscreenElement) {
+      try {
+        const p = document.documentElement.requestFullscreen?.();
+        if (p?.catch) p.catch(() => {});
+      } catch {
+        // ignore unsupported browser
+      }
+    } else {
+      try {
+        const p = document.exitFullscreen?.();
+        if (p?.catch) p.catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
   }, []);
 
   const handleSelectQuality = useCallback((id) => {
@@ -183,7 +307,6 @@ export default function App() {
     handleSelectQuality(next);
   }, [qualityId, handleSelectQuality]);
 
-  // Auto-detect resize for mobile layout
   useEffect(() => {
     const onResize = () => {
       if (window.innerWidth <= 860) setIsMobileMode(true);
@@ -192,16 +315,47 @@ export default function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Trigger dramatic per-line audio/shake/flicker cues when dialogue advances
+  // Per-line dramatic audio/visual cues
   useEffect(() => {
     if (!activeDialogue) return;
     if (activeDialogue.shake) triggerShake(activeDialogue.shake);
     if (activeDialogue.flicker) triggerFlicker();
+    if (activeDialogue.flash) triggerFlash(activeDialogue.flash, activeDialogue.flashMs || 180);
     if (activeDialogue.sfx === 'sting') audio.playHorrorSting();
     if (activeDialogue.sfx === 'whisper') audio.playWhisperWind();
     if (activeDialogue.sfx === 'heartbeat') audio.playHeartbeat();
     if (activeDialogue.sfx === 'warning') audio.playWarning();
-  }, [activeDialogue, triggerShake, triggerFlicker]);
+    if (activeDialogue.sfx === 'jumpscare') audio.playJumpscare();
+    if (activeDialogue.sfx === 'brake') {
+      audio.playBrakeScreech();
+      audio.startEngineRumble(false);
+    }
+    if (activeDialogue.sfx === 'twig_scare') {
+      audio.playTwigSnap();
+      audio.playHorrorSting();
+      setCh2ForestScare(true);
+      schedule(() => setCh2ForestScare(false), 1150);
+    }
+    if (activeDialogue.truckMode) {
+      setTruckMode(activeDialogue.truckMode);
+      if (activeDialogue.truckMode === 'ride') audio.startEngineRumble(true);
+      if (activeDialogue.truckMode === 'stop') audio.startEngineRumble(false);
+    }
+    if (activeDialogue.triggerLookBack) {
+      setCh2LookBackScare(true);
+      schedule(() => {
+        triggerFlash('dark', 160);
+        setCh2LookBackScare(false);
+      }, 1350);
+    }
+    if (activeDialogue.showMamanWindow) {
+      setCh2WindowOff(false);
+      setCh2WindowShadow(true);
+    }
+    if (activeDialogue.showTenth) {
+      setCh2TenthShadow(true);
+    }
+  }, [activeDialogue, schedule, triggerFlash, triggerFlicker, triggerShake]);
 
   const addJournal = useCallback((text, isHorror = false) => {
     setJournal((prev) => {
@@ -239,91 +393,529 @@ export default function App() {
     setDialogueQueue(next);
   }, []);
 
-  // Build interactables list for First-Person crosshair look-at detection
-  const interactables = useMemo(() => {
-    const list = [];
+  // ==================== BAB 2: ARRIVAL AT BASECAMP ====================
+  const enterBasecampScene = useCallback(
+    (skipped = false) => {
+      if (ch2ArrivedRef.current) return;
+      ch2ArrivedRef.current = true;
+      clearScheduled();
+      dialogueCallbackRef.current = null;
+      dialogueQueueRef.current = [];
+      setDialogueQueue([]);
+      setIsDialogueTyping(false);
+      setOverrideShot(null);
 
-    if (phase === 'explore' || phase === 'search_items' || phase === 'seek_archive') {
-      CHARACTERS.forEach((c) => {
-        list.push({
-          id: c.id,
-          label: `Ajak bicara ${c.name}`,
-          lookPos: [c.position[0], c.activity === 'tea_sit' ? 1.2 : 1.4, c.position[2]],
-          maxDist: 3.15,
-          type: 'npc',
-          data: c,
-        });
-      });
-
-      if (dimasPresent) {
-        list.push({
-          id: 'dimas',
-          label: 'Bicara dengan Dimas',
-          lookPos: [
-            DIMAS_CHARACTER.targetPosition[0],
-            1.42,
-            DIMAS_CHARACTER.targetPosition[2],
-          ],
-          maxDist: 3.0,
-          type: 'dimas_npc',
-        });
+      if (skipped) {
+        audio.stopEngineRumble();
+        audio.playClick();
+      } else {
+        audio.playEngineLeave();
       }
 
-      list.push({
-        id: 'mading',
-        label: 'Periksa Papan Mading',
-        lookPos: [-0.15, 1.8, -4.55],
-        maxDist: 3.2,
-        type: 'mading',
+      setFadeBlack(true);
+      setChapterCard({
+        eyebrow: '23.40 WIB',
+        title: 'BATAS DESA — WATU LINTANG',
+        sub: 'Truk meninggalkan mereka di tengah kabut...',
       });
-    }
 
-    if (phase === 'search_items') {
-      STORY_ITEMS.forEach((item) => {
-        if (!collectedItems.includes(item.id)) {
-          list.push({
-            id: item.id,
-            label: `Ambil ${item.name}`,
-            lookPos: item.lookPos,
-            maxDist: item.maxDist,
-            type: 'item',
-            data: item,
-          });
+      schedule(() => {
+        setSpawnPose({ id: Date.now(), ...CH2_SPAWN });
+        setPhase('ch2_arrive');
+        setHorrorMode(true);
+        setFlashlightOn(true);
+        setCh2TruckLeaving(true);
+        audio.startHorrorAmbience();
+      }, skipped ? 220 : 520);
+
+      schedule(() => {
+        setChapterCard(null);
+        setFadeBlack(false);
+        startDialogue(
+          [
+            {
+              speaker: 'Tama',
+              speakerId: 'narration',
+              role: '23.40 WIB • Batas Desa',
+              color: '#8ec5db',
+              shot: 'ch2_arrive',
+              shotUid: 'ch2_arrive_pan',
+              skipSaveFps: true,
+              speed: 'slow',
+              text: 'Deru truk perlahan lenyap ditelan gelap dan kabut. Kini hanya tinggal kami bersembilan di perbatasan desa... dan sebuah lentera oranye redup di teras pondok kayu di depan sana.',
+            },
+            {
+              speaker: 'Regi',
+              speakerId: 'regi',
+              role: 'Senior Ekspedisi',
+              color: '#4f9d8c',
+              shot: 'ch2_regi',
+              skipSaveFps: true,
+              text: 'Pastikan senter kalian tetap menyala. Di teras pondok kayu itu ada penjaga basecamp—ayo kita temui dan lapor dulu, Tam.',
+            },
+          ],
+          () => {
+            setCh2TruckLeaving(false);
+            setPhase('ch2_approach');
+            addJournal('Bab 2: Sopir truk menolak masuk lebih dalam dan menurunkan rombongan di Batas Desa Gunung Watu Lintang.');
+            showToast('🔦 Jalan menuju pondok kayu bercahaya lentera & temui Pak Maman', 3600);
+          }
+        );
+      }, skipped ? 1400 : 2300);
+    },
+    [addJournal, clearScheduled, schedule, showToast, startDialogue]
+  );
+
+  // ==================== BAB 2: FULL DEPARTURE & TRUCK RIDE ====================
+  const startChapterTwo = useCallback(() => {
+    audio.init();
+    audio.playClick();
+    clearScheduled();
+    dialogueCallbackRef.current = null;
+    dialogueQueueRef.current = [];
+    setDialogueQueue([]);
+    setIsDialogueTyping(false);
+    setOverrideShot(null);
+    setJournalOpen(false);
+    setTargetObj(null);
+    ch2ArrivedRef.current = false;
+
+    // Reset Bab 2 flags
+    setCh2Items([]);
+    setCh2Talked([]);
+    setCh2MamanPresent(true);
+    setCh2LanternOff(false);
+    setCh2LanternDimmed(false);
+    setCh2WindowOff(false);
+    setCh2WindowShadow(false);
+    setCh2ForestScare(false);
+    setCh2LookBackScare(false);
+    setCh2GateUnlocked(false);
+    setCh2TenthShadow(false);
+    setCh2TruckLeaving(false);
+    setCh2TurnedBack(null);
+    setCh2QteOutcome(null);
+    setPanicPulse(false);
+    setTruckMode('gate');
+
+    // Step 1: Brief departure shot leaving the open Secretariat room
+    setDoorOpen(true);
+    setDimasPresent(true);
+    setDimasWalking(false);
+    setHorrorMode(true);
+    setFlashlightOn(false);
+    setFadeBlack(true);
+    setChapterCard({
+      eyebrow: 'BAB 2',
+      title: 'MENUJU WATU LINTANG',
+      sub: '22.30 WIB — Meninggalkan Kampus',
+    });
+
+    schedule(() => {
+      setPhase('ch2_depart_room');
+      audio.startCampusAmbience();
+    }, 300);
+
+    schedule(() => {
+      setChapterCard(null);
+      setFadeBlack(false);
+      startDialogue(
+        [
+          {
+            speaker: 'Tama',
+            speakerId: 'narration',
+            role: '22.30 WIB • Ruang Sekretariat',
+            color: '#d9a46c',
+            shot: 'depart_room',
+            skipSaveFps: true,
+            speed: 'slow',
+            text: 'Lampu sekretariat dimatikan satu per satu. Kami melangkah keluar melewati pintu koridor yang gelap menuju gerbang belakang kampus...',
+          },
+        ],
+        () => {
+          // Step 2: Campus gate & boarding open-bed truck -> moving ride -> sudden brake at Batas Desa
+          setFadeBlack(true);
+          schedule(() => {
+            setPhase('ch2_truck');
+            setTruckMode('gate');
+            audio.stopAmbience();
+            audio.startEngineRumble(false);
+            setFadeBlack(false);
+
+            startDialogue(
+              [
+                {
+                  speaker: 'Dimas',
+                  speakerId: 'dimas',
+                  role: 'Gerbang Kampus',
+                  color: '#e06655',
+                  shot: 'depart_gate',
+                  shotUid: 'dep_gate',
+                  text: 'Tuh truknya sudah nunggu! Ayo cepat naik ke bak belakang, biar sampai kaki gunung sebelum tengah malam!',
+                },
+                {
+                  speaker: 'Bang Darman',
+                  speakerId: 'sopir',
+                  role: 'Sopir Truk',
+                  color: '#c9a46b',
+                  shot: 'depart_gate',
+                  shotUid: 'dep_gate',
+                  text: 'Ingat ya, Dek... jalan ke arah Watu Lintang malam ini kabutnya tebal banget. Kalau di depan udah nggak aman, jangan paksa saya terus.',
+                },
+                {
+                  speaker: 'Tama',
+                  speakerId: 'narration',
+                  role: '23.05 WIB • Di Atas Bak Truk',
+                  color: '#8ec5db',
+                  shot: 'truck_ride',
+                  shotUid: 'ride_1',
+                  truckMode: 'ride',
+                  flash: 'dark',
+                  flashMs: 260,
+                  text: 'Truk bak terbuka itu menderu menanjak meninggalkan lampu kota. Angin malam menusuk tulang, dan pohon-pohon pinus melesat gelap di sisi jalan...',
+                },
+                {
+                  speaker: 'Pepe',
+                  speakerId: 'pepe',
+                  role: 'Teman Dekat',
+                  color: '#f2b149',
+                  shot: 'truck_ride',
+                  shotUid: 'ride_1',
+                  text: 'Aduh, goncangannya parah banget! Lampu jalan juga udah habis dari tadi—gelap amat sih ini!',
+                },
+                {
+                  speaker: 'Salsa',
+                  speakerId: 'salsa',
+                  role: 'Media & Konten',
+                  color: '#c97ce0',
+                  shot: 'truck_ride',
+                  shotUid: 'ride_1',
+                  text: 'Eh... sinyal HP gue baru aja hilang total. Dan lihat ke depan deh, kabutnya turun tebel banget!',
+                },
+                {
+                  speaker: 'Tama',
+                  speakerId: 'narration',
+                  role: '23.38 WIB • Tanjakan Hutan',
+                  color: '#8ec5db',
+                  shot: 'truck_ride_front',
+                  shotUid: 'ride_front',
+                  sfx: 'whisper',
+                  speed: 'slow',
+                  text: 'Tembok kabut putih tiba-tiba menelan seluruh jalan di depan sorot lampu. Mesin truk mulai batuk-batuk dan tersendat—',
+                },
+                {
+                  speaker: 'Tama',
+                  speakerId: 'narration',
+                  role: 'REM MENDADAK!',
+                  color: '#e06655',
+                  shot: 'truck_stop_sign',
+                  shotUid: 'stop_sign',
+                  truckMode: 'stop',
+                  sfx: 'brake',
+                  shake: 0.34,
+                  flash: 'white',
+                  flashMs: 130,
+                  text: 'CKIIIIIT!! Truk mengerem keras tepat di depan sebuah papan kayu tua berlumut yang disinari lampu sorot berkedip!',
+                },
+                {
+                  speaker: 'Bang Darman',
+                  speakerId: 'sopir',
+                  role: 'Sopir Truk',
+                  color: '#c9a46b',
+                  shot: 'truck_driver',
+                  shotUid: 'drv_1',
+                  text: 'Woy! Turun semua di sini! Lampu truk udah nggak tembus kabut, mesin juga brebet. Gue nggak berani masuk lebih dalam lagi!',
+                },
+                {
+                  speaker: 'Dimas',
+                  speakerId: 'dimas',
+                  role: 'Ambisius',
+                  color: '#e06655',
+                  shot: 'truck_stop_sign',
+                  shotUid: 'stop_sign_2',
+                  text: 'Lho, Bang! Tanggung banget! Dikit lagi sampai atas—masa kita diturunin di perbatasan desa?!',
+                },
+                {
+                  speaker: 'Bang Darman',
+                  speakerId: 'sopir',
+                  role: 'Sopir Truk',
+                  color: '#c9a46b',
+                  shot: 'truck_driver',
+                  shotUid: 'drv_2',
+                  sfx: 'warning',
+                  shake: 0.08,
+                  text: 'Kalian bayar dua kali lipat juga gue nggak mau! Tahun \'98 teman gue yang nganter rombongan lewat papan ini, pulangnya nggak pernah sama lagi. Cepat turun!',
+                },
+              ],
+              () => enterBasecampScene(false)
+            );
+          }, 340);
         }
-      });
+      );
+    }, 1450);
+  }, [clearScheduled, enterBasecampScene, schedule, startDialogue]);
 
-      list.push({
-        id: 'arsip1998',
-        label: hasArchiveKey
-          ? 'Periksa Gembok Rak Arsip 1998'
-          : 'Periksa Rak Arsip (Terkunci)',
-        lookPos: [4.55, 1.3, -3.55],
-        maxDist: 3.2,
-        type: 'archive_locked_check',
-      });
-    }
+  // ==================== BAB 2: PAK MAMAN CONFRONTATION ====================
+  const triggerMamanMeeting = useCallback(() => {
+    setPhase('ch2_meeting');
+    setInteractingCharId('maman');
+    setCh2Talked((prev) => (prev.includes('maman') ? prev : [...prev, 'maman']));
 
-    if (phase === 'seek_archive') {
-      list.push({
-        id: 'arsip1998',
-        label: 'Buka Rak Arsip 1998 dengan Kunci',
-        lookPos: [4.55, 1.3, -3.55],
-        maxDist: 3.4,
-        type: 'archive',
-      });
-    }
+    const stanceLine = moralLabel.includes('Berani')
+      ? 'Anak muda yang matanya penuh rasa penasaran biasanya yang paling cepat tersesat di sini...'
+      : moralLabel.includes('Teliti')
+        ? 'Kalian bahkan sudah mengaduk-aduk kertas lama tahun \'98, ya? Tetap saja, kalian tidak tahu apa yang sebenarnya menunggu di Pos 3.'
+        : 'Kau ikut hanya karena tidak ingin meninggalkan teman-temanmu... hati-hati, kabut ini paling suka memanfaatkan suara orang terdekatmu.';
 
-    return list;
-  }, [phase, dimasPresent, collectedItems, hasArchiveKey]);
+    startDialogue(
+      [
+        {
+          speaker: 'Pak Maman',
+          speakerId: 'maman',
+          role: 'Juru Kunci Basecamp',
+          color: '#d4a373',
+          shot: 'ch2_maman',
+          speed: 'slow',
+          text: 'Tengah malam... sembilan orang... dan berjalan kaki dari batas desa. Sopir truk kalian pintar—dia tahu di mana harus berhenti.',
+        },
+        {
+          speaker: 'Regi',
+          speakerId: 'regi',
+          role: 'Senior Ekspedisi',
+          color: '#4f9d8c',
+          shot: 'ch2_regi',
+          text: 'Permisi, Pak. Kami mau melapor untuk masuk lewat Jalur Timur menuju Gunung Watu Lintang.',
+        },
+        {
+          speaker: 'Pak Maman',
+          speakerId: 'maman',
+          role: 'Juru Kunci Basecamp',
+          color: '#d4a373',
+          shot: 'ch2_maman_intense',
+          sfx: 'heartbeat',
+          shake: 0.08,
+          text: 'Jalur Timur? Angkatan kalian yang tahun 1998 juga bilang cuma mau naik sebentar... sampai malam ini, satu dari mereka masih memanggil dari balik kabut.',
+        },
+        {
+          speaker: 'Pak Maman',
+          speakerId: 'maman',
+          role: 'Juru Kunci Basecamp',
+          color: '#d4a373',
+          shot: 'ch2_maman_intense',
+          speed: 'slow',
+          text: stanceLine,
+        },
+        {
+          speaker: 'Dimas',
+          speakerId: 'dimas',
+          role: 'Ambisius',
+          color: '#e06655',
+          shot: 'ch2_dimas',
+          text: 'Kami sudah jauh-jauh ke sini, Pak! Buka saja rantai gapuranya, kami tanggung jawab sendiri!',
+        },
+        {
+          speaker: 'Pak Maman',
+          speakerId: 'maman',
+          role: 'Juru Kunci Basecamp',
+          color: '#d4a373',
+          shot: 'ch2_maman',
+          flicker: true,
+          text: 'Saya tidak akan membukanya dengan tangan saya sendiri. Kalau tetap nekat, cari sendiri Buku Tamu \'98, Pita penanda, Tali, dan Kunci Rantai Gapura yang tercecer di sekitar sini.',
+        },
+        {
+          speaker: 'Pak Maman',
+          speakerId: 'maman',
+          role: 'Juru Kunci Basecamp',
+          color: '#c84b4b',
+          shot: 'ch2_maman_intense',
+          speed: 'slow',
+          sfx: 'whisper',
+          text: 'Satu pesan terakhir... kalau ada yang memanggil namamu dari belakang saat kabut turun—jangan pernah menoleh.',
+        },
+      ],
+      () => {
+        audio.playDoorSlam();
+        triggerShake(0.2);
+        triggerFlicker();
+        setCh2MamanPresent(false);
+        setCh2WindowShadow(true);
+        schedule(() => setCh2WindowShadow(false), 1800);
+        setPhase('ch2_search');
+        addJournal('Pak Maman memperingatkan: jangan pernah menoleh jika dipanggil dari belakang. Ia masuk ke pondok dan meninggalkan kunci gapura.');
+        showToast('🔍 Cari 4 barang di sekitar basecamp (tetap waspada!)', 3600);
+      }
+    );
+  }, [addJournal, moralLabel, schedule, showToast, startDialogue, triggerFlicker, triggerShake]);
 
-  // ==================== DRAMATIC CUTSCENE: DIMAS ENTERS THE DOOR ====================
+  // ==================== BAB 2: ENDING CUTSCENE ====================
+  const triggerChapter2Ending = useCallback(
+    (wasCaught) => {
+      setPhase('ch2_ending');
+      setPanicPulse(false);
+      setCh2GateUnlocked(true);
+      setCh2LanternOff(true);
+
+      startDialogue(
+        [
+          {
+            speaker: 'Dimas',
+            speakerId: 'dimas',
+            role: 'Panik!',
+            color: '#e06655',
+            shot: 'ch2_enter_forest',
+            shake: 0.2,
+            text: wasCaught
+              ? 'TARIK TAMA!! Gemboknya udah patah—SEMUANYA LARI MASUK KE DALAM HUTAN SEKARANG!!'
+              : 'KENA!! Rantainya putus! Jangan lihat ke belakang—LARI MASUK LEWATI GAPURA!!',
+          },
+          {
+            speaker: 'Tama',
+            speakerId: 'narration',
+            role: '00.12 WIB • Pondok Basecamp',
+            color: '#8ec5db',
+            shot: 'ch2_maman_watch',
+            sfx: 'heartbeat',
+            showMamanWindow: true,
+            speed: 'slow',
+            text: 'Dari balik jendela pondok kayu yang redup, Pak Maman hanya berdiri diam menyaksikan sembilan cahaya senter menghilang ditelan pekatnya hutan...',
+          },
+          {
+            speaker: 'Tama',
+            speakerId: 'narration',
+            role: 'Gerbang Jalur Timur',
+            color: '#c84b4b',
+            shot: 'ch2_tenth_shadow',
+            sfx: 'sting',
+            shake: 0.18,
+            showTenth: true,
+            speed: 'slow',
+            text: '...dan beberapa detik kemudian, sesosok bayangan kesepuluh melangkah pelan melewati gapura bambu—mengikuti tepat di belakang mereka.',
+          },
+        ],
+        () => {
+          setFadeBlack(true);
+          schedule(() => {
+            setCh2TenthShadow(false);
+            setPhase('ch2_outro');
+            setFadeBlack(false);
+          }, 600);
+        }
+      );
+    },
+    [schedule, startDialogue]
+  );
+
+  // ==================== BAB 2: TIMED "JANGAN MENOLEH!" + PADLOCK QTE ====================
+  const triggerGateEvent = useCallback(() => {
+    setPhase('ch2_gate_event');
+    setCh2LanternOff(true);
+    setPanicPulse(true);
+    setFlashlightOn(true);
+    audio.playBulbPop();
+    triggerShake(0.16);
+
+    startDialogue(
+      [
+        {
+          speaker: 'Tama',
+          speakerId: 'narration',
+          role: '00.08 WIB • Gapura Bambu',
+          color: '#8ec5db',
+          shot: 'ch2_dont_turn',
+          shotUid: 'dont_turn_1',
+          speed: 'slow',
+          text: 'Begitu tanganku menyentuh rantai besi dingin di gapura... lentera pondok di belakang mendadak padam. Suara angin berhenti total.',
+        },
+        {
+          speaker: '???',
+          speakerId: 'whisper',
+          role: 'Tepat di Belakangmu',
+          color: '#c84b4b',
+          shot: 'ch2_dont_turn',
+          shotUid: 'dont_turn_1',
+          sfx: 'whisper',
+          speed: 'slow',
+          timerSec: 6.5,
+          timeoutChoiceIndex: 0,
+          text: '"...Tam... balik badan sebentar... ada yang ketinggalan..."',
+          choices: [
+            {
+              label: '1. MENOLEH KE BELAKANG!',
+              onSelect: () => {
+                setCh2TurnedBack(true);
+                addJournal('Di depan Gapura: Tama tidak tahan dan menoleh ke belakang—sosok bermata pucat berdiri tepat di belakangnya sebelum lenyap.', true);
+              },
+              followUp: [
+                {
+                  speaker: 'Tama',
+                  speakerId: 'tama',
+                  role: 'TERKEJUT!',
+                  color: '#e06655',
+                  shot: 'ch2_look_back',
+                  sfx: 'jumpscare',
+                  shake: 0.4,
+                  flash: 'red',
+                  flashMs: 220,
+                  triggerLookBack: true,
+                  text: 'AAAAGH!! APA ITU—?!',
+                },
+                {
+                  speaker: 'Regi',
+                  speakerId: 'regi',
+                  role: 'Panik!',
+                  color: '#4f9d8c',
+                  shot: 'ch2_regi_snap',
+                  text: 'TAM! WOY, LO KENAPA?! Nggak ada siapa-siapa di belakang! Cepat buka gemboknya—ada langkah berat datang dari dalam kabut!!',
+                },
+              ],
+            },
+            {
+              label: '2. TAHAN DIRI — JANGAN MENOLEH!',
+              onSelect: () => {
+                setCh2TurnedBack(false);
+                addJournal('Di depan Gapura: Tama mematuhi peringatan 1998 dan menahan diri untuk tidak menoleh.', true);
+              },
+              followUp: [
+                {
+                  speaker: 'Tama',
+                  speakerId: 'narration',
+                  role: 'Batin',
+                  color: '#6da3b8',
+                  shot: 'ch2_dont_turn',
+                  shotUid: 'dont_turn_1',
+                  sfx: 'whisper',
+                  shake: 0.16,
+                  speed: 'slow',
+                  text: '(Aku memejamkan mata rapat-rapat... embusan napas sedingin es terasa tepat di belakang tengkukku, tapi aku menolak menoleh.)',
+                },
+                {
+                  speaker: 'Regi',
+                  speakerId: 'regi',
+                  role: 'Senior Ekspedisi',
+                  color: '#4f9d8c',
+                  shot: 'ch2_regi_snap',
+                  text: 'TAM! Bagus, jangan noleh! Sekarang cepat patahkan gemboknya—sesuatu berlari mendekat dari arah pondok!!',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      () => {
+        setPhase('ch2_qte');
+        audio.playHeavyThud();
+        triggerShake(0.18);
+      }
+    );
+  }, [addJournal, startDialogue, triggerShake]);
+
+  // ==================== BAB 1: DRAMATIC DIMAS ENTRANCE ====================
   const triggerDimasArrival = useCallback(() => {
     setPhase('meeting');
     setTargetObj(null);
     setInteractingCharId('dimas');
     setJournalOpen(false);
 
-    // 1. Cut camera straight onto the entrance door as Dimas slams it open!
     setOverrideShot({
       ...CAMERA_SHOTS.dimas_door,
       key: 'dimas_door',
@@ -336,7 +928,6 @@ export default function App() {
     triggerShake(0.26);
     triggerFlicker();
 
-    // 2. Let Dimas stride out of the dark corridor before speaking
     schedule(() => {
       setOverrideShot(null);
       startDialogue(
@@ -502,7 +1093,7 @@ export default function App() {
             color: '#4f9d8c',
             shot: 'regi',
             flicker: true,
-            text: 'Mobil Elf datang jam 22.30. Tapi ruangan ini gelap dan beberapa barang kita tercecer. Tama, tolong cari 4 barang yang hilang: Senter Tua, Kompas Kuningan, Sobekan Peta Jalur, dan Kunci Gembok Lemari Arsip.',
+            text: 'Truk sewaan datang jam 22.30 di gerbang belakang. Tapi beberapa barang kita tercecer. Tama, tolong cari 4 barang: Senter Tua, Kompas Kuningan, Sobekan Peta Jalur, dan Kunci Gembok Lemari Arsip.',
           },
           {
             speaker: 'Aldi',
@@ -523,6 +1114,140 @@ export default function App() {
     }, 1080);
   }, [addJournal, schedule, showToast, startDialogue, triggerFlicker, triggerShake]);
 
+  // ==================== INTERACTABLES LIST ====================
+  const interactables = useMemo(() => {
+    const list = [];
+
+    // Bab 1 interactables
+    if (phase === 'explore' || phase === 'search_items' || phase === 'seek_archive') {
+      CHARACTERS.forEach((c) => {
+        list.push({
+          id: c.id,
+          label: `Ajak bicara ${c.name}`,
+          lookPos: [c.position[0], c.activity === 'tea_sit' ? 1.2 : 1.4, c.position[2]],
+          maxDist: 3.15,
+          type: 'npc',
+          data: c,
+        });
+      });
+      if (dimasPresent) {
+        list.push({
+          id: 'dimas',
+          label: 'Bicara dengan Dimas',
+          lookPos: [DIMAS_CHARACTER.targetPosition[0], 1.42, DIMAS_CHARACTER.targetPosition[2]],
+          maxDist: 3.0,
+          type: 'dimas_npc',
+        });
+      }
+      list.push({
+        id: 'mading',
+        label: 'Periksa Papan Mading',
+        lookPos: [-0.15, 1.8, -4.55],
+        maxDist: 3.2,
+        type: 'mading',
+      });
+    }
+
+    if (phase === 'search_items') {
+      STORY_ITEMS.forEach((item) => {
+        if (!collectedItems.includes(item.id)) {
+          list.push({
+            id: item.id,
+            label: `Ambil ${item.name}`,
+            lookPos: item.lookPos,
+            maxDist: item.maxDist,
+            type: 'item',
+            data: item,
+          });
+        }
+      });
+      list.push({
+        id: 'arsip1998',
+        label: hasArchiveKey ? 'Periksa Gembok Rak Arsip 1998' : 'Periksa Rak Arsip (Terkunci)',
+        lookPos: [4.55, 1.3, -3.55],
+        maxDist: 3.2,
+        type: 'archive_locked_check',
+      });
+    }
+
+    if (phase === 'seek_archive') {
+      list.push({
+        id: 'arsip1998',
+        label: 'Buka Rak Arsip 1998 dengan Kunci',
+        lookPos: [4.55, 1.3, -3.55],
+        maxDist: 3.4,
+        type: 'archive',
+      });
+    }
+
+    // Bab 2 interactables
+    if (phase === 'ch2_approach' && ch2MamanPresent) {
+      list.push({
+        id: 'maman',
+        label: 'Temui & Lapor ke Pak Maman',
+        lookPos: [-2.85, 1.62, 1.15],
+        maxDist: 3.8,
+        type: 'ch2_maman',
+      });
+    }
+
+    if (phase === 'ch2_approach' || phase === 'ch2_search' || phase === 'ch2_seek_gate') {
+      ch2Friends.forEach((c) => {
+        list.push({
+          id: c.id,
+          label: `Bicara dengan ${c.name}`,
+          lookPos: [c.position[0], 1.4, c.position[2]],
+          maxDist: 3.1,
+          type: 'ch2_npc',
+          data: c,
+        });
+      });
+    }
+
+    if (phase === 'ch2_search') {
+      CH2_ITEMS.forEach((item) => {
+        if (!ch2Items.includes(item.id)) {
+          list.push({
+            id: item.id,
+            label: `Ambil ${item.name}`,
+            lookPos: item.lookPos,
+            maxDist: item.maxDist,
+            type: 'ch2_item',
+            data: item,
+          });
+        }
+      });
+      list.push({
+        id: 'gate_east',
+        label: hasGateKey ? 'Periksa Gembok Gapura' : 'Periksa Gapura Bambu (Terkunci)',
+        lookPos: [0.0, 1.2, -10.35],
+        maxDist: 3.4,
+        type: 'ch2_gate_locked',
+      });
+    }
+
+    if (phase === 'ch2_seek_gate') {
+      list.push({
+        id: 'gate_east',
+        label: 'Buka Rantai Gapura Jalur Timur',
+        lookPos: [0.0, 1.2, -10.35],
+        maxDist: 3.6,
+        type: 'ch2_gate_open',
+      });
+    }
+
+    return list;
+  }, [
+    phase,
+    dimasPresent,
+    collectedItems,
+    hasArchiveKey,
+    ch2MamanPresent,
+    ch2Friends,
+    ch2Items,
+    hasGateKey,
+  ]);
+
   // ==================== FIRST-PERSON INTERACTION HANDLER ====================
   const handleInteract = useCallback(
     (item) => {
@@ -530,11 +1255,11 @@ export default function App() {
       audio.playClick();
       setTargetObj(null);
 
+      // Bab 1 handlers
       if (item.type === 'npc') {
         const c = item.data;
         const shouldCountTalk = phase === 'explore' && !talkedTo.includes(c.id);
         const projectedCount = talkedTo.length + (shouldCountTalk ? 1 : 0);
-
         setInteractingCharId(c.id);
         startDialogue(c.dialogues, () => {
           if (c.journalNote) addJournal(c.journalNote);
@@ -557,9 +1282,9 @@ export default function App() {
             role: 'Ambisius',
             color: '#e06655',
             shot: 'dimas',
-            text: allItemsFound
+            text: allBab1ItemsFound
               ? 'Sudah ketemu semua kan? Cepat buka rak arsip itu, jangan buang waktu!'
-              : 'Cepat cari barang-barangnya, Tam. Sebentar lagi mobil Elf sampai di gerbang!',
+              : 'Cepat cari barang-barangnya, Tam. Sebentar lagi truk sampai di gerbang!',
           },
         ]);
       } else if (item.type === 'mading') {
@@ -590,26 +1315,20 @@ export default function App() {
       } else if (item.type === 'item') {
         const storyItem = item.data;
         audio.playItemPickup();
-
         if (storyItem.eerieEvent === 'window_chill') {
           audio.playWhisperWind();
           triggerShake(0.15);
           triggerFlicker();
         }
-
         const alreadyHave = collectedItems.includes(storyItem.id);
-        const projectedItemsCount = collectedItems.length + (alreadyHave ? 0 : 1);
-
-        // Keep the 3D item visible during the close-up inspection shot, then collect it on close
+        const projectedCount = collectedItems.length + (alreadyHave ? 0 : 1);
         startDialogue(storyItem.dialogues, () => {
           if (!alreadyHave) {
-            setCollectedItems((prev) =>
-              prev.includes(storyItem.id) ? prev : [...prev, storyItem.id]
-            );
+            setCollectedItems((prev) => (prev.includes(storyItem.id) ? prev : [...prev, storyItem.id]));
             showToast(`${storyItem.icon} Didapat: ${storyItem.name}`, 2500);
           }
           if (storyItem.journalNote) addJournal(storyItem.journalNote, storyItem.id === 'torn_note');
-          if (projectedItemsCount === STORY_ITEMS.length) {
+          if (projectedCount === STORY_ITEMS.length) {
             setPhase('seek_archive');
             triggerFlicker();
             audio.playHeartbeat();
@@ -640,7 +1359,6 @@ export default function App() {
         triggerFlicker();
         schedule(() => audio.playHorrorSting(), 180);
         schedule(() => audio.startHorrorAmbience(), 420);
-
         startDialogue(
           [
             {
@@ -662,17 +1380,88 @@ export default function App() {
               text: '(Di hadapanku tergeletak map hitam berlakban yang mulai terkelupas: "WATU LINTANG — 14 NOV 1998".)',
             },
           ],
-          () => {
-            setPhase('flashback_modal');
-          }
+          () => setPhase('flashback_modal')
         );
+      }
+
+      // Bab 2 handlers
+      else if (item.type === 'ch2_maman') {
+        triggerMamanMeeting();
+      } else if (item.type === 'ch2_npc') {
+        const c = item.data;
+        setInteractingCharId(c.id);
+        setCh2Talked((prev) => (prev.includes(c.id) ? prev : [...prev, c.id]));
+        const lines = CH2_NPC_DIALOGUES[c.id] || [
+          { speaker: c.name, speakerId: c.id, role: c.role, color: '#e59a4c', shot: CH2_CHARACTER_LAYOUT[c.id]?.shot, text: 'Cepat selesaikan, Tam. Tempat ini bikin merinding.' },
+        ];
+        startDialogue(lines);
+      } else if (item.type === 'ch2_item') {
+        const storyItem = item.data;
+        audio.playItemPickup();
+
+        if (storyItem.scareType === 'bulb_pop') {
+          audio.playBulbPop();
+          triggerFlicker();
+          triggerFlash('dark', 220);
+          setCh2LanternDimmed(true);
+        } else if (storyItem.scareType === 'kentongan') {
+          audio.playKentongan();
+          setCh2WindowOff(true);
+          triggerShake(0.14);
+          triggerFlicker();
+        } else if (storyItem.scareType === 'window_shadow') {
+          audio.playWhisperWind();
+          setCh2WindowOff(false);
+          setCh2WindowShadow(true);
+          triggerShake(0.16);
+          schedule(() => {
+            triggerFlash('dark', 180);
+            setCh2WindowOff(true);
+            setCh2WindowShadow(false);
+          }, 950);
+        }
+
+        const alreadyHave = ch2Items.includes(storyItem.id);
+        const projectedCount = ch2Items.length + (alreadyHave ? 0 : 1);
+        startDialogue(storyItem.dialogues, () => {
+          if (!alreadyHave) {
+            setCh2Items((prev) => (prev.includes(storyItem.id) ? prev : [...prev, storyItem.id]));
+            showToast(`${storyItem.icon} Didapat: ${storyItem.name}`, 2500);
+          }
+          if (storyItem.journalNote) addJournal(storyItem.journalNote, true);
+          if (projectedCount === CH2_ITEMS.length) {
+            setPhase('ch2_seek_gate');
+            triggerFlicker();
+            audio.playHeartbeat();
+            triggerShake(0.1);
+            showToast('⚠️ Semua barang terkumpul! Segera menuju Gapura Bambu!', 3600);
+          }
+        });
+      } else if (item.type === 'ch2_gate_locked') {
+        audio.playLockedRattle();
+        startDialogue([
+          {
+            speaker: 'Tama',
+            speakerId: 'tama',
+            role: 'Batin',
+            color: '#c7b8a8',
+            shot: 'ch2_gate_locked',
+            text: hasGateKey
+              ? '(Kuncinya sudah ada, tapi sebaiknya aku ambil dulu sisa barang yang tercecer sebelum membuka gapura ini.)'
+              : '(Gapura bambu ini dirantai dan digembok rapat. Aku harus menemukan kuncinya di sekitar basecamp.)',
+          },
+        ]);
+      } else if (item.type === 'ch2_gate_open') {
+        triggerGateEvent();
       }
     },
     [
       addJournal,
-      allItemsFound,
+      allBab1ItemsFound,
+      ch2Items,
       collectedItems,
       hasArchiveKey,
+      hasGateKey,
       isCinematic,
       phase,
       schedule,
@@ -680,12 +1469,15 @@ export default function App() {
       startDialogue,
       talkedTo,
       triggerDimasArrival,
+      triggerFlash,
       triggerFlicker,
+      triggerGateEvent,
+      triggerMamanMeeting,
       triggerShake,
     ]
   );
 
-  // Flashlight toggle (requires finding Senter Tua first!)
+  // Flashlight toggle
   const toggleFlashlight = useCallback(() => {
     audio.init();
     if (!hasFlashlight && !horrorMode) {
@@ -701,8 +1493,9 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e) => {
       const k = e.key.toLowerCase();
-      if (isCinematic || phase === 'title' || phase === 'flashback_modal' || phase === 'outro') return;
-
+      if (isCinematic || phase === 'title' || phase === 'flashback_modal' || phase === 'outro' || phase === 'ch2_outro') {
+        return;
+      }
       if (k === 'f' && !journalOpen) {
         toggleFlashlight();
       } else if (k === 'j') {
@@ -710,12 +1503,11 @@ export default function App() {
         setJournalOpen((v) => !v);
       }
     };
-
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isCinematic, journalOpen, phase, toggleFlashlight]);
 
-  // Inspect 1998 archive clues
+  // Bab 1 flashback inspection
   const inspectClue = (clueKey) => {
     setCluesInspected((prev) => (prev.includes(clueKey) ? prev : [...prev, clueKey]));
     if (clueKey === 'photo') {
@@ -733,14 +1525,12 @@ export default function App() {
     }
   };
 
-  // Close 1998 folder -> dramatic whisper cutaway toward open doorway -> Aldi snaps Tama back!
   const finishFlashback = () => {
     setPhase('outro_cutscene');
     setInteractingCharId(null);
     audio.playWhisperWind();
     triggerShake(0.14);
     triggerFlicker();
-
     startDialogue(
       [
         {
@@ -776,7 +1566,7 @@ export default function App() {
           role: 'Dokumentasi & Arsip',
           color: '#6e8fc7',
           shot: 'aldi',
-          text: 'Nggak ada siapa-siapa di luar. Yang lain sudah turun ke bawah, mobil Elf sudah nunggu di gerbang. Ayo cepat, kita berangkat sekarang.',
+          text: 'Nggak ada siapa-siapa di luar. Yang lain sudah turun ke bawah, truk sudah nunggu di gerbang belakang. Ayo cepat, kita berangkat sekarang.',
         },
       ],
       () => {
@@ -789,12 +1579,7 @@ export default function App() {
     );
   };
 
-  const clearScheduled = useCallback(() => {
-    cutsceneTimersRef.current.forEach(clearTimeout);
-    cutsceneTimersRef.current = [];
-  }, []);
-
-  // Transition from 1998 mountain flashback prologue -> Bab 1 Ruang Sekretariat
+  // Bab 1 prologue -> Secretariat transition
   const beginChapterOne = useCallback(
     (skipped = false) => {
       if (chapterStartedRef.current) return;
@@ -819,13 +1604,11 @@ export default function App() {
         sub: '19.45 WIB — Menjelang Malam',
       });
 
-      // Swap 3D scene behind the black fade curtain
       schedule(() => {
         audio.startCampusAmbience();
         setPhase('intro');
       }, skipped ? 220 : 480);
 
-      // Reveal Secretariat room & Tama's waking monologue
       schedule(() => {
         setChapterCard(null);
         setFadeBlack(false);
@@ -851,16 +1634,14 @@ export default function App() {
               text: 'Langit di luar jendela sudah nyaris gelap dan Dimas belum juga kembali. Sebaiknya aku samperin teman-teman dulu.',
             },
           ],
-          () => {
-            setPhase('explore');
-          }
+          () => setPhase('explore')
         );
       }, skipped ? 1450 : 2300);
     },
     [clearScheduled, schedule, startDialogue, triggerShake]
   );
 
-  // Start Game -> 1998 Gunung Watu Lintang flashback opening prologue!
+  // Start Game (always begins from Bab 1 with 1998 Prologue; Bab 2 unlocks upon finishing Bab 1)
   const handleStartGame = () => {
     audio.init();
     audio.playClick();
@@ -870,7 +1651,6 @@ export default function App() {
 
     setFadeBlack(true);
     setPhase('prologue');
-
     schedule(() => setFadeBlack(false), 260);
 
     startDialogue(
@@ -928,23 +1708,37 @@ export default function App() {
   const objectiveText =
     phase === 'explore'
       ? `Ajak bicara teman-teman sambil menunggu Dimas (${talkedTo.length}/${REQUIRED_TALKS_FOR_DIMAS})`
-      : phase === 'meeting'
-        ? 'Adegan: Kedatangan Dimas'
-        : phase === 'search_items'
-          ? `Cari barang yang tercecer di ruangan (${collectedItems.length}/${STORY_ITEMS.length})`
-          : phase === 'seek_archive'
-            ? 'Buka Rak Arsip 1998 di pojok kanan belakang'
-            : phase === 'flashback_modal'
-              ? 'Arsip 1998: Periksa kedua bukti'
-              : phase === 'outro_cutscene'
-                ? 'Menuju gerbang kampus...'
-                : phase === 'intro'
-                  ? 'Bab 1: Menjelang Malam'
-                  : 'Bab 1 Selesai';
+      : phase === 'search_items'
+        ? `Cari barang yang tercecer di ruangan (${collectedItems.length}/${STORY_ITEMS.length})`
+        : phase === 'seek_archive'
+          ? 'Buka Rak Arsip 1998 di pojok kanan belakang'
+          : phase === 'ch2_approach'
+            ? 'Hampiri pondok kayu bercahaya lentera & temui Pak Maman'
+            : phase === 'ch2_search'
+              ? `Cari barang & kunci di sekitar basecamp (${ch2Items.length}/${CH2_ITEMS.length})`
+              : phase === 'ch2_seek_gate'
+                ? 'Menuju Gapura Bambu Jalur Timur & buka rantai!'
+                : isBab2
+                  ? 'Bab 2: Basecamp & Hutan Kabut'
+                  : 'Bab 1: Ruang Sekretariat';
+
+  const bgHex =
+    phase === 'prologue' || phase === 'ch2_truck'
+      ? '#070f15'
+      : isBab2Basecamp
+        ? '#060d12'
+        : horrorMode
+          ? '#060c11'
+          : '#18120f';
+
+  const showBab1Inventory = phase === 'search_items' || phase === 'seek_archive';
+  const showBab2Inventory = phase === 'ch2_search' || phase === 'ch2_seek_gate';
+  const activeInvList = showBab2Inventory ? CH2_ITEMS : STORY_ITEMS;
+  const activeInvCollected = showBab2Inventory ? ch2Items : collectedItems;
 
   return (
     <div
-      className={`app-shell ${horrorMode || phase === 'prologue' ? 'mode-horror' : ''} ${quality.noBackdropBlur ? 'low-perf' : ''} ${isCinematic ? 'mode-cinema' : ''} ${!isLocked || !fpsEnabled ? 'cursor-free' : ''}`}
+      className={`app-shell ${horrorMode || phase === 'prologue' || isBab2 ? 'mode-horror' : ''} ${quality.noBackdropBlur ? 'low-perf' : ''} ${isCinematic ? 'mode-cinema' : ''} ${!isLocked || !fpsEnabled ? 'cursor-free' : ''}`}
     >
       {/* 3D First-Person Viewport */}
       <div id="fps-lock-surface" className="viewport-3d">
@@ -953,21 +1747,66 @@ export default function App() {
           frameloop={isScenePaused ? 'demand' : 'always'}
           shadows={quality.shadows}
           dpr={quality.dpr}
-          camera={{ fov: 63, near: 0.1, far: 58 }}
+          camera={{ fov: 63, near: 0.1, far: 62 }}
           gl={{
             antialias: quality.antialias,
             powerPreference: 'high-performance',
             toneMapping: quality.toneMapping,
-            toneMappingExposure: horrorMode ? 0.72 : quality.toneMappingExposure,
+            toneMappingExposure: horrorMode ? 0.78 : quality.toneMappingExposure,
           }}
         >
-          <color
-            attach="background"
-            args={[phase === 'prologue' ? '#081219' : horrorMode ? '#060c11' : '#18120f']}
-          />
+          <color attach="background" args={[bgHex]} />
 
           {phase === 'prologue' ? (
             <MountainPrologueScene shotKey={activeDialogue?.shot} quality={quality} />
+          ) : phase === 'ch2_truck' ? (
+            <DepartureTruckScene mode={truckMode} quality={quality} />
+          ) : isBab2Basecamp ? (
+            <>
+              <Chapter2BasecampScene
+                tensionLevel={tensionLevel}
+                searchActive={phase === 'ch2_search'}
+                collectedItems={ch2Items}
+                lanternOff={ch2LanternOff}
+                lanternDimmed={ch2LanternDimmed}
+                windowLightOff={ch2WindowOff}
+                windowShadow={ch2WindowShadow}
+                forestScareActive={ch2ForestScare}
+                lookBackScare={ch2LookBackScare}
+                gateReady={phase === 'ch2_seek_gate'}
+                gateUnlocked={ch2GateUnlocked}
+                tenthShadow={ch2TenthShadow}
+                truckLeaving={ch2TruckLeaving}
+                activeTargetId={targetObj?.id}
+                flickerPulse={flickerPulse}
+                quality={quality}
+              />
+              {ch2MamanPresent && (
+                <BlockyCharacter
+                  character={PAK_MAMAN}
+                  talked={ch2Talked.includes('maman')}
+                  isTarget={targetObj?.id === 'maman'}
+                  isFocused={interactingCharId === 'maman' || activeSpeakerId === 'maman'}
+                  isSpeaking={activeSpeakerId === 'maman' && isDialogueTyping}
+                  isCinematic={isCinematic}
+                  horrorMode={false}
+                  quality={quality}
+                />
+              )}
+              {ch2Friends.map((c) => (
+                <BlockyCharacter
+                  key={c.id}
+                  character={c}
+                  talked={ch2Talked.includes(c.id)}
+                  isTarget={targetObj?.id === c.id}
+                  isFocused={interactingCharId === c.id || activeSpeakerId === c.id}
+                  isSpeaking={activeSpeakerId === c.id && isDialogueTyping}
+                  isCinematic={isCinematic}
+                  horrorMode={phase === 'ch2_gate_event' || phase === 'ch2_ending'}
+                  quality={quality}
+                />
+              ))}
+            </>
           ) : (
             <>
               <SecretariatRoom
@@ -982,22 +1821,21 @@ export default function App() {
                 flickerPulse={flickerPulse}
                 quality={quality}
               />
-
-              {CHARACTERS.map((c) => (
-                <BlockyCharacter
-                  key={c.id}
-                  character={c}
-                  talked={talkedTo.includes(c.id)}
-                  isTarget={targetObj?.id === c.id}
-                  isFocused={interactingCharId === c.id || activeSpeakerId === c.id}
-                  isSpeaking={activeSpeakerId === c.id && isDialogueTyping}
-                  isCinematic={isCinematic}
-                  horrorMode={horrorMode}
-                  quality={quality}
-                />
-              ))}
-
-              {dimasPresent && (
+              {phase !== 'ch2_depart_room' &&
+                CHARACTERS.map((c) => (
+                  <BlockyCharacter
+                    key={c.id}
+                    character={c}
+                    talked={talkedTo.includes(c.id)}
+                    isTarget={targetObj?.id === c.id}
+                    isFocused={interactingCharId === c.id || activeSpeakerId === c.id}
+                    isSpeaking={activeSpeakerId === c.id && isDialogueTyping}
+                    isCinematic={isCinematic}
+                    horrorMode={horrorMode}
+                    quality={quality}
+                  />
+                ))}
+              {dimasPresent && phase !== 'ch2_depart_room' && (
                 <BlockyCharacter
                   character={DIMAS_CHARACTER}
                   talked={false}
@@ -1020,7 +1858,10 @@ export default function App() {
             mobileInputRef={mobileInputRef}
             cameraStateRef={cameraStateRef}
             cameraShot={cameraShot}
-            dimasPosRef={dimasPosRef}
+            dimasPosRef={isBab2 ? null : dimasPosRef}
+            obstacles={isBab2Basecamp ? CH2_OBSTACLES : undefined}
+            bounds={isBab2Basecamp ? CH2_BOUNDS : undefined}
+            spawnPose={spawnPose}
             shakeEvent={shakeEvent}
             horrorMode={horrorMode}
             tensionLevel={tensionLevel}
@@ -1035,10 +1876,12 @@ export default function App() {
         </Canvas>
       </div>
 
-      {/* Atmospheric Film Vignette */}
+      {/* Atmospheric Film Vignette & Panic Edge Pulse */}
       <div className="vignette" />
+      {panicPulse && <div className="panic-vignette" />}
+      {screenFlash && <div className={`screen-flash ${screenFlash}`} />}
 
-      {/* Cinematic Letterbox Bars (pure CSS transform, zero blur cost) */}
+      {/* Cinematic Letterbox Bars */}
       <div className={`cinema-bar top ${isCinematic && phase !== 'title' ? 'open' : ''}`}>
         {phase === 'prologue' && !chapterCard && (
           <div className="prologue-bar-inner">
@@ -1048,6 +1891,17 @@ export default function App() {
             </span>
             <button className="skip-btn" onClick={() => beginChapterOne(true)}>
               Lewati Intro ⏭
+            </button>
+          </div>
+        )}
+        {(phase === 'ch2_depart_room' || phase === 'ch2_truck') && !chapterCard && (
+          <div className="prologue-bar-inner">
+            <span className="prologue-rec">
+              <span className="rec-dot" />
+              BAB 2 • PERJALANAN KE WATU LINTANG
+            </span>
+            <button className="skip-btn" onClick={() => enterBasecampScene(true)}>
+              Lewati ⏭
             </button>
           </div>
         )}
@@ -1068,13 +1922,17 @@ export default function App() {
         )}
       </div>
 
-      {/* Top HUD (hidden during full cinematic bars for film immersion, kept during gameplay) */}
+      {/* Top HUD */}
       {phase !== 'title' && !isCinematic && (
         <header className="hud">
           <div className="hud-left">
-            <span className="badge">BAB 1</span>
+            <span className="badge">{isBab2 ? 'BAB 2' : 'BAB 1'}</span>
             <span className="loc">
-              {horrorMode ? 'ARSIP 1998' : 'Ruang Sekretariat'}
+              {isBab2Basecamp
+                ? 'Basecamp Watu Lintang'
+                : horrorMode
+                  ? 'ARSIP 1998'
+                  : 'Ruang Sekretariat'}
             </span>
           </div>
           <div className="hud-center">{objectiveText}</div>
@@ -1084,7 +1942,14 @@ export default function App() {
               title={`Ganti kualitas grafis (${quality.description})`}
               onClick={cycleQuality}
             >
-              {quality.icon} {quality.label}{fps !== null && !isScenePaused ? ` • ${fps} FPS` : ''}
+              {quality.icon} {quality.label}{fps !== null && !isScenePaused ? ` • ${fps}` : ''}
+            </button>
+            <button
+              className="hud-btn"
+              title="Layar Penuh (atau tekan F11)"
+              onClick={toggleFullscreen}
+            >
+              {isFullscreen ? '🗗' : '⛶'}
             </button>
             <button
               className="hud-btn"
@@ -1094,7 +1959,7 @@ export default function App() {
                 setIsMobileMode((v) => !v);
               }}
             >
-              {isMobileMode ? '📱 Analog' : '🖥️ PC'}
+              {isMobileMode ? '📱' : '🖥️'}
             </button>
             {!isMobileMode && (
               <>
@@ -1113,7 +1978,7 @@ export default function App() {
                     }
                   }}
                 >
-                  🖱️ [C]: {isLocked ? 'Terkunci' : 'Bebas'}
+                  🖱️ [C]: {isLocked ? 'Kunci' : 'Bebas'}
                 </button>
                 <button
                   className={`hud-btn ${!hasFlashlight && !horrorMode ? 'locked' : ''}`}
@@ -1128,7 +1993,7 @@ export default function App() {
                     setJournalOpen(true);
                   }}
                 >
-                  📓 Catatan ({journal.length})
+                  📓 ({journal.length})
                 </button>
               </>
             )}
@@ -1148,12 +2013,12 @@ export default function App() {
       {/* Subtle Floating Toast Notification */}
       {toastMsg && !isCinematic && <div className="toast-pill">{toastMsg}</div>}
 
-      {/* Minimal 3D Item Inventory Checklist Strip (during search_items / seek_archive) */}
-      {(phase === 'search_items' || phase === 'seek_archive') && !isCinematic && !journalOpen && (
+      {/* 3D Item Inventory Checklist Strip */}
+      {(showBab1Inventory || showBab2Inventory) && !isCinematic && !journalOpen && (
         <aside className="inventory-strip">
           <div className="inv-title">BARANG DICARI</div>
-          {STORY_ITEMS.map((item) => {
-            const found = collectedItems.includes(item.id);
+          {activeInvList.map((item) => {
+            const found = activeInvCollected.includes(item.id);
             return (
               <div key={item.id} className={`inv-slot ${found ? 'found' : ''}`}>
                 <span className="inv-icon">{item.icon}</span>
@@ -1183,7 +2048,7 @@ export default function App() {
             <div className="lock-banner">
               <strong>Klik area 3D</strong> atau tekan <strong>[C]</strong> untuk kunci/buka kursor •{' '}
               <strong>WASD</strong> Jalan • <strong>E</strong> Interaksi / Ambil •{' '}
-              <strong>F</strong> Senter
+              <strong>F</strong> Senter • <strong>F11</strong> Layar Penuh
             </div>
           )}
 
@@ -1209,35 +2074,48 @@ export default function App() {
           <div className="card title-card">
             <p className="eyebrow">MISTERI &amp; CERITA 3D • FIRST-PERSON</p>
             <h1>KABUT DI PUNCAK SELATAN</h1>
-            <p className="subtitle">Bab 1: Menjelang Malam di Sekretariat</p>
+            <p className="subtitle">Gunung Watu Lintang — 1998</p>
             <p className="desc">
-              Matahari nyaris tenggelam di balik jendela kampus. Suhu ruangan mendadak dingin,
-              beberapa barang penting berpindah tempat, dan Dimas belum juga kembali.
-              Dengarkan teman-temanmu, temukan barang yang hilang, dan buka rahasia arsip 1998.
+              Empat pendaki masuk ke Jalur Timur tahun 1998. Hanya tiga yang pulang.
+              Jelajahi kisah 3D penuh ketegangan, temukan petunjuk &amp; barang yang hilang,
+              dan hadapi apa yang menunggu di balik kabut.
             </p>
+
+            {/* Fullscreen Recommendation + Button */}
+            <div className="fullscreen-tip">
+              <span>
+                💡 <strong>Saran:</strong> Gunakan layar penuh agar lebih seru (tekan <strong>F11</strong> atau klik tombol)
+              </span>
+              <button type="button" className="fs-btn" onClick={toggleFullscreen}>
+                {isFullscreen ? '🗗 Keluar Layar Penuh' : '⛶ Layar Penuh'}
+              </button>
+            </div>
+
             <div className="controls-box">
               {isMobileMode ? (
                 <>
-                  <span><strong>Analog Kiri</strong> Berjalan</span>
-                  <span><strong>Geser Kanan</strong> Lihat Sekeliling</span>
-                  <span><strong>Tombol 💬</strong> Interaksi / Ambil</span>
+                  <span><strong>Analog</strong> Jalan</span>
+                  <span><strong>Geser</strong> Kamera</span>
+                  <span><strong>💬</strong> Interaksi</span>
                   <span><strong>🔦</strong> Senter</span>
                 </>
               ) : (
                 <>
-                  <span><strong>Mouse</strong> Lihat Sekeliling</span>
-                  <span><strong>WASD</strong> Berjalan</span>
-                  <span><strong>E</strong> Interaksi / Ambil</span>
+                  <span><strong>Mouse</strong> Kamera</span>
+                  <span><strong>WASD</strong> Jalan</span>
+                  <span><strong>E</strong> Interaksi</span>
                   <span><strong>F</strong> Senter</span>
-                  <span><strong>C</strong> Tampil / Sembunyi Kursor</span>
+                  <span><strong>C</strong> Kursor</span>
+                  <span><strong>F11</strong> Layar Penuh</span>
                 </>
               )}
             </div>
+
             <div className="quality-picker">
               <div className="quality-header">
                 <span>Mode Grafis</span>
                 {hwProfile.autoDetectedLow && !hwProfile.isSaved && (
-                  <span className="quality-auto-badge">Otomatis disesuaikan untuk perangkat hemat daya</span>
+                  <span className="quality-auto-badge">Otomatis: perangkat hemat daya</span>
                 )}
               </div>
               <div className="quality-pills">
@@ -1252,23 +2130,43 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <p className="quality-desc">{quality.description}</p>
             </div>
+
             <button className="btn-primary" onClick={handleStartGame}>
-              Mulai Cerita
+              Mulai Cerita (Bab 1)
             </button>
           </div>
         </div>
       )}
 
       {/* ISOLATED TYPEWRITER DIALOGUE OVERLAY */}
-      {activeDialogue && (
+      {activeDialogue && phase !== 'ch2_qte' && (
         <DialogueBox
           dialogue={activeDialogue}
           isMobileMode={isMobileMode}
           onAdvance={advanceDialogue}
           onChoiceSelect={handleChoiceSelect}
           onTypingChange={setIsDialogueTyping}
+        />
+      )}
+
+      {/* BAB 2: RAPID-TAP PADLOCK QTE */}
+      {phase === 'ch2_qte' && (
+        <GateLockQTE
+          isMobileMode={isMobileMode}
+          onHit={triggerShake}
+          onSuccess={() => {
+            setCh2QteOutcome('berhasil');
+            triggerFlash('white', 120);
+            triggerChapter2Ending(false);
+          }}
+          onCaught={() => {
+            setCh2QteOutcome('nyaris');
+            audio.playJumpscare();
+            triggerFlash('red', 280);
+            triggerShake(0.42);
+            triggerChapter2Ending(true);
+          }}
         />
       )}
 
@@ -1288,17 +2186,17 @@ export default function App() {
                 <div className="sil-figure f2" />
                 <div className="sil-figure f3" />
                 <div className="sil-figure f4" />
-                <span className="photo-cap">Ekspedisi '98 — 4 berangkat, 3 kembali</span>
+                <span className="photo-cap">Ekspedisi &apos;98 — 4 berangkat, 3 kembali</span>
               </div>
 
               <div className="note-box">
                 <h3>Catatan Lapangan Robek</h3>
                 <p>
-                  "Jam 16.10 kabut turun mendadak. Kompas berputar aneh. Warga desa sebenarnya sudah
-                  melarang kami naik lewat jalur timur, tapi ketua rombongan bersikeras terus melangkah..."
+                  &quot;Jam 16.10 kabut turun mendadak. Kompas berputar aneh. Warga desa sebenarnya sudah
+                  melarang kami naik lewat jalur timur, tapi ketua rombongan bersikeras terus melangkah...&quot;
                 </p>
                 <p className="warning-quote">
-                  "JANGAN PERNAH PISAH DARI ROMBONGAN SAAT KABUT TURUN. JANGAN MENOLEH KALAU ADA YANG MEMANGGIL NAMAMU DARI BELAKANG."
+                  &quot;JANGAN PERNAH PISAH DARI ROMBONGAN SAAT KABUT TURUN. JANGAN MENOLEH KALAU ADA YANG MEMANGGIL NAMAMU DARI BELAKANG.&quot;
                 </p>
                 <div className="clue-row">
                   <button
@@ -1333,41 +2231,92 @@ export default function App() {
         </div>
       )}
 
-      {/* OUTRO SUMMARY */}
+      {/* BAB 1 OUTRO -> CONTINUE TO BAB 2 */}
       {phase === 'outro' && (
         <div className="overlay-center">
           <div className="card horror-card">
-            <p className="eyebrow">MALAM KEBERANGKATAN • 22:30 WIB</p>
-            <h2>Menuju Gunung Watu Lintang</h2>
+            <p className="eyebrow">BAB 1 SELESAI • 22:30 WIB</p>
+            <h2>Meninggalkan Ruang Sekretariat</h2>
             <p className="desc">
-              Sembilan mahasiswa—<strong>Tama, Regi, Pepe, Dimas, Aldi, Nadia, Salsa, Ririn, dan Maya</strong>—meninggalkan
-              gedung kampus menuju kaki <strong>Gunung Watu Lintang</strong>. Candaan Pepe perlahan mati saat
-              lampu jalan menghilang, sinyal HP lenyap, dan kabut dingin mulai menempel di kaca mobil Elf.
+              Sembilan mahasiswa—<strong>Tama, Regi, Pepe, Dimas, Aldi, Nadia, Salsa, Ririn, dan Maya</strong>—bergegas
+              menuju gerbang belakang kampus tempat <strong>truk sewaan</strong> sudah menunggu.
+              Di dalam tas Tama tersimpan <strong>Senter Tua, Kompas Kuningan, dan Sobekan Peta 1998</strong>.
             </p>
-            <p className="warning-quote" style={{ marginBottom: 18 }}>
-              Lampu sorot mobil menyinari papan kayu tua berlumut: "BATAS DESA — GUNUNG WATU LINTANG."
-            </p>
-
             <div className="summary-grid">
               <div className="summary-item">
                 <h4>Sikap Tama</h4>
                 <p>{moralLabel || 'Tenang'}</p>
               </div>
               <div className="summary-item">
-                <h4>Barang Terkumpul</h4>
+                <h4>Barang Dibawa</h4>
                 <p><strong>{collectedItems.length} / {STORY_ITEMS.length}</strong> — Senter, Kompas, Kunci &apos;98, Sobekan Peta</p>
               </div>
               <div className="summary-item">
                 <h4>Misteri 1998</h4>
-                <p>Bagas ditinggalkan di Pos 3. Jangan menoleh jika ada yang memanggil dari dalam kabut.</p>
+                <p>Bagas ditinggalkan di Pos 3. Jangan menoleh jika dipanggil dari dalam kabut.</p>
               </div>
             </div>
 
             <div className="panel-actions" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-              <span className="next-ch">Bersambung ke <strong>Bab 2: Basecamp Warga &amp; Hutan Kabut</strong></span>
-              <button className="btn-primary" onClick={() => window.location.reload()}>
+              <button className="btn-small" onClick={() => window.location.reload()}>
                 Main Ulang Bab 1
               </button>
+              <button className="btn-primary" onClick={startChapterTwo}>
+                Lanjut ke Bab 2: Truk &amp; Basecamp →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BAB 2 OUTRO SUMMARY */}
+      {phase === 'ch2_outro' && (
+        <div className="overlay-center">
+          <div className="card horror-card">
+            <p className="eyebrow">BAB 2 SELESAI • 00:15 WIB</p>
+            <h2>Masuk ke Hutan Kabut Watu Lintang</h2>
+            <p className="desc">
+              Truk sudah pergi meninggalkan perbatasan desa, dan gembok Gapura Jalur Timur kini terbuka di belakang mereka.
+              Sembilan mahasiswa melangkah masuk ke dalam gelapnya hutan Gunung Watu Lintang...
+              tanpa sadar ada <strong>sosok kesepuluh</strong> yang ikut berjalan di ujung barisan.
+            </p>
+            <p className="warning-quote" style={{ marginBottom: 18 }}>
+              BUKU TAMU BASECAMP: &quot;TAMU BARU — 9 + 1&quot;
+            </p>
+
+            <div className="summary-grid">
+              <div className="summary-item">
+                <h4>Saat Dipanggil dari Belakang</h4>
+                <p>
+                  {ch2TurnedBack
+                    ? 'Menoleh — melihat sosok bermata pucat tepat di belakangmu!'
+                    : 'Menahan diri — mematuhi peringatan 1998 untuk tidak menoleh.'}
+                </p>
+              </div>
+              <div className="summary-item">
+                <h4>Gembok Gapura</h4>
+                <p>
+                  {ch2QteOutcome === 'berhasil'
+                    ? 'Berhasil mematahkan gembok tepat waktu!'
+                    : 'Nyaris tertangkap — ditarik paksa oleh Regi & Dimas ke dalam hutan!'}
+                </p>
+              </div>
+              <div className="summary-item">
+                <h4>Bukti Basecamp</h4>
+                <p><strong>{ch2Items.length} / {CH2_ITEMS.length}</strong> — Buku Tamu, Pita B.98, Tali, Kunci Gapura</p>
+              </div>
+            </div>
+
+            <div className="panel-actions" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className="next-ch">Bersambung ke <strong>Bab 3: Jalur Hutan &amp; Pos 1–3</strong></span>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <button className="btn-small" onClick={() => window.location.reload()}>
+                  Menu Utama
+                </button>
+                <button className="btn-primary" onClick={startChapterTwo}>
+                  Main Ulang Bab 2
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1385,7 +2334,7 @@ export default function App() {
             </div>
             <div className="journal-list">
               {journal.length === 0 ? (
-                <p className="desc-sm">Belum ada catatan. Jelajahi ruangan dan bicara dengan teman-temanmu.</p>
+                <p className="desc-sm">Belum ada catatan. Jelajahi sekitar dan bicara dengan teman-temanmu.</p>
               ) : (
                 journal.map((j, i) => (
                   <div key={i} className={`journal-entry ${j.isHorror ? 'horror' : ''}`}>

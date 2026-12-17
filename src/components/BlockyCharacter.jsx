@@ -438,8 +438,18 @@ const BlockyCharacter = React.memo(function BlockyCharacter({
         break;
       }
 
-      default:
+      default: {
+        if (torsoRef.current) {
+          torsoRef.current.position.y = baseTorsoY + Math.sin(t * 2.0) * 0.012;
+          torsoRef.current.rotation.x = 0;
+          torsoRef.current.rotation.z = Math.sin(t * 0.9) * 0.015;
+        }
+        if (headRef.current) {
+          headRef.current.rotation.y = Math.sin(t * 0.7) * 0.14;
+          headRef.current.rotation.x = Math.sin(t * 1.1) * 0.03;
+        }
         break;
+      }
     }
   });
 

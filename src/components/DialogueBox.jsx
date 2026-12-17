@@ -25,6 +25,43 @@ const DialogueBox = React.memo(function DialogueBox({
 
   const isTyping = Boolean(dialogue) && visibleCount < fullText.length;
 
+  // Optional panic countdown timer for tense timed choices (isolated inside DialogueBox)
+  const hasTimer = Boolean(dialogue?.timerSec && dialogue?.choices && !isTyping);
+  const [timeLeft, setTimeLeft] = useState(null);
+  const timedOutRef = useRef(null);
+
+  useEffect(() => {
+    if (!hasTimer) {
+      setTimeLeft(null);
+      return;
+    }
+    const totalMs = dialogue.timerSec * 1000;
+    const start = performance.now();
+    let lastBeat = 0;
+    setTimeLeft(dialogue.timerSec);
+
+    const id = setInterval(() => {
+      const elapsed = performance.now() - start;
+      const rem = Math.max(0, (totalMs - elapsed) / 1000);
+      setTimeLeft(rem);
+
+      if (elapsed - lastBeat > (rem < 2.5 ? 420 : 680)) {
+        lastBeat = elapsed;
+        audio.playHeartbeat();
+      }
+
+      if (rem <= 0 && timedOutRef.current !== dialogue) {
+        timedOutRef.current = dialogue;
+        clearInterval(id);
+        const idx = dialogue.timeoutChoiceIndex ?? 0;
+        const fallback = dialogue.choices[idx] || dialogue.choices[0];
+        if (fallback) onChoiceSelect(fallback);
+      }
+    }, 66);
+
+    return () => clearInterval(id);
+  }, [hasTimer, dialogue, onChoiceSelect]);
+
   // Notify parent only when typing flips between true/false
   useEffect(() => {
     if (prevTypingRef.current !== isTyping) {
@@ -138,6 +175,17 @@ const DialogueBox = React.memo(function DialogueBox({
 
         {!isTyping && dialogue.choices ? (
           <div className="dlg-choices" onClick={(e) => e.stopPropagation()}>
+            {hasTimer && timeLeft !== null && (
+              <div className="panic-timer-wrap">
+                <div
+                  className="panic-timer-bar"
+                  style={{ width: `${Math.max(0, Math.min(100, (timeLeft / dialogue.timerSec) * 100))}%` }}
+                />
+                <span className="panic-timer-label">
+                  ⚡ AMBIL KEPUTUSAN — {timeLeft.toFixed(1)} dtk
+                </span>
+              </div>
+            )}
             {dialogue.choices.map((ch, idx) => (
               <button
                 key={idx}

@@ -8,8 +8,9 @@ const EYE_HEIGHT = 1.62;
 const MOVE_SPEED = 2.95;
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 
-// Solid rectangular obstacles inside room [minX, maxX, minZ, maxZ]
-const OBSTACLES = [
+// Default solid rectangular obstacles inside Bab 1 room [minX, maxX, minZ, maxZ]
+const DEFAULT_BOUNDS = { minX: -5.15, maxX: 5.15, minZ: -4.15, maxZ: 4.15 };
+const DEFAULT_OBSTACLES = [
   [-1.45, 1.45, -1.0, 0.72],     // Center meeting table
   [3.55, 5.5, -4.45, -3.35],     // Archive shelf back-right
   [3.9, 5.4, 1.45, 3.85],        // Sofa right-front
@@ -24,6 +25,9 @@ export default function FirstPersonController({
   cameraStateRef,
   cameraShot,
   dimasPosRef,
+  obstacles = DEFAULT_OBSTACLES,
+  bounds = DEFAULT_BOUNDS,
+  spawnPose = null,
   shakeEvent,
   horrorMode,
   tensionLevel = 0,
@@ -96,6 +100,33 @@ export default function FirstPersonController({
     baseShotQuat.current.copy(camera.quaternion);
     hasSavedFpsRef.current = true;
   }, [camera, cameraStateRef]);
+
+  // Reset saved FPS spawn pose whenever switching to a new chapter/map
+  const lastSpawnIdRef = useRef(null);
+  useEffect(() => {
+    if (!spawnPose || spawnPose.id === lastSpawnIdRef.current) return;
+    lastSpawnIdRef.current = spawnPose.id;
+    savedFpsPosRef.current.set(spawnPose.pos[0], spawnPose.pos[1], spawnPose.pos[2]);
+    lookMat.current.lookAt(
+      savedFpsPosRef.current,
+      targetLookVec.current.set(spawnPose.lookAt[0], spawnPose.lookAt[1], spawnPose.lookAt[2]),
+      UP_VEC
+    );
+    savedFpsQuatRef.current.setFromRotationMatrix(lookMat.current);
+    hasSavedFpsRef.current = true;
+    returningToFpsRef.current = false;
+    if (cameraStateRef) {
+      cameraStateRef.current = {
+        pos: [...spawnPose.pos],
+        quat: [
+          savedFpsQuatRef.current.x,
+          savedFpsQuatRef.current.y,
+          savedFpsQuatRef.current.z,
+          savedFpsQuatRef.current.w,
+        ],
+      };
+    }
+  }, [spawnPose, cameraStateRef]);
 
   // Trigger decaying camera shake on dramatic events (door slam, window chill, horror sting)
   useEffect(() => {
@@ -209,8 +240,8 @@ export default function FirstPersonController({
   }, [enabled, gl, isMobileMode, onInteract, onLockChange]);
 
   function collides(nx, nz) {
-    if (nx < -5.15 || nx > 5.15 || nz < -4.15 || nz > 4.15) return true;
-    for (const [minX, maxX, minZ, maxZ] of OBSTACLES) {
+    if (nx < bounds.minX || nx > bounds.maxX || nz < bounds.minZ || nz > bounds.maxZ) return true;
+    for (const [minX, maxX, minZ, maxZ] of obstacles) {
       if (nx > minX && nx < maxX && nz > minZ && nz < maxZ) return true;
     }
     return false;
@@ -303,11 +334,18 @@ export default function FirstPersonController({
       const damp = 1 - Math.exp(-(cameraShot.speed || 4.5) * dt);
       camera.position.lerp(dollyPosRef.current, damp);
 
+      // Optional bumpy moving-truck ride vibration
+      let bounceRoll = 0;
+      if (cameraShot.rideBounce) {
+        camera.position.y += Math.sin(t * 17) * 0.014 + Math.sin(t * 7.5) * 0.009;
+        bounceRoll = Math.sin(t * 5.2) * 0.016;
+      }
+
       // Subtle handheld cinematic breathing + impact shake
       const swayMult = horrorMode ? 1.55 : 0.85 + tensionFrac * 0.45;
       const swayX = Math.sin(t * 1.45) * 0.008 * swayMult;
       const swayY = Math.cos(t * 1.1) * 0.006 * swayMult;
-      const swayRoll = Math.sin(t * 0.85) * 0.0055 * swayMult;
+      const swayRoll = Math.sin(t * 0.85) * 0.0055 * swayMult + bounceRoll;
       const targetRoll = cameraShot.dutchTilt || 0;
       currentRollRef.current += (targetRoll - currentRollRef.current) * damp;
 

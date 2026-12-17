@@ -7,6 +7,7 @@ class SoundEngine {
     this.enabled = true;
     this.ambientTimer = null;
     this.droneNodes = null;
+    this.engineNodes = null;
     this.mode = 'none';
     this.lastStepTime = 0;
     this.lastVoiceTime = 0;
@@ -205,7 +206,104 @@ class SoundEngine {
     setTimeout(() => this.playTone(58, 1.1, 'sine', 0.14, 38), 160);
   }
 
+  playJumpscare() {
+    this.init();
+    if (!this.enabled || !this.ctx) return;
+    this.playTone(62, 0.55, 'sawtooth', 0.22, 34);
+    this.playTone(290, 0.42, 'sawtooth', 0.11, 145);
+    this.playTone(415, 0.35, 'square', 0.06, 205);
+    this.playNoiseBurst(0.55, 920, 0.24, 1.1);
+  }
+
+  playBulbPop() {
+    this.init();
+    if (!this.enabled || !this.ctx) return;
+    this.playNoiseBurst(0.11, 1800, 0.12, 2.2);
+    this.playTone(320, 0.08, 'square', 0.04, 90);
+  }
+
+  playTwigSnap() {
+    this.init();
+    if (!this.enabled || !this.ctx) return;
+    this.playNoiseBurst(0.08, 2200, 0.16, 2.6);
+    setTimeout(() => this.playNoiseBurst(0.09, 1400, 0.12, 2.0), 65);
+    setTimeout(() => this.playTone(95, 0.18, 'triangle', 0.09, 45), 110);
+  }
+
+  playKentongan() {
+    this.init();
+    if (!this.enabled || !this.ctx) return;
+    // Hollow wooden bamboo percussion strike with eerie resonance
+    this.playTone(295, 0.48, 'triangle', 0.18, 260);
+    this.playTone(590, 0.24, 'sine', 0.08, 520);
+    this.playNoiseBurst(0.06, 1100, 0.08, 3.0);
+  }
+
+  playChainHit() {
+    this.init();
+    if (!this.enabled || !this.ctx) return;
+    this.playTone(1120 + Math.random() * 240, 0.08, 'square', 0.035, 620);
+    this.playTone(420, 0.1, 'triangle', 0.07, 180);
+    this.playNoiseBurst(0.09, 1900, 0.08, 2.4);
+  }
+
+  playHeavyThud() {
+    this.init();
+    if (!this.enabled || !this.ctx) return;
+    this.playTone(84, 0.26, 'sine', 0.22, 28);
+    this.playNoiseBurst(0.18, 180, 0.14, 0.9);
+  }
+
+  playBrakeScreech() {
+    this.init();
+    if (!this.enabled || !this.ctx) return;
+    this.playTone(880, 0.65, 'sawtooth', 0.04, 420);
+    this.playNoiseBurst(0.7, 1250, 0.11, 3.8);
+    this.playTone(92, 0.35, 'triangle', 0.16, 36);
+  }
+
+  startEngineRumble(moving = false) {
+    this.init();
+    this.stopEngineRumble();
+    if (!this.enabled || !this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.value = moving ? 52 : 38;
+    osc2.type = 'triangle';
+    osc2.frequency.value = moving ? 78 : 56;
+    filter.type = 'lowpass';
+    filter.frequency.value = moving ? 170 : 120;
+    gain.gain.value = moving ? 0.065 : 0.042;
+    osc.connect(filter);
+    osc2.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc2.start();
+    this.engineNodes = { osc, osc2, gain };
+  }
+
+  stopEngineRumble() {
+    if (!this.engineNodes) return;
+    try {
+      this.engineNodes.osc.stop();
+      this.engineNodes.osc2.stop();
+    } catch (_) {}
+    this.engineNodes = null;
+  }
+
+  playEngineLeave() {
+    this.stopEngineRumble();
+    if (!this.enabled || !this.ctx) return;
+    this.playTone(54, 1.8, 'sawtooth', 0.055, 30);
+    this.playNoiseBurst(1.6, 210, 0.06, 1.0);
+  }
+
   stopAmbience() {
+    this.stopEngineRumble();
     if (this.ambientTimer) {
       clearInterval(this.ambientTimer);
       this.ambientTimer = null;

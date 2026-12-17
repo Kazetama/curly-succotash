@@ -11,6 +11,8 @@ export const VOICE_PROFILES = {
   ririn: { freq: 455, type: 'sine', vol: 0.017 },
   whisper: { freq: 145, type: 'sine', vol: 0.025 },
   narration: { freq: 260, type: 'sine', vol: 0.016 },
+  maman: { freq: 165, type: 'triangle', vol: 0.028 },
+  sopir: { freq: 195, type: 'sawtooth', vol: 0.018 },
 };
 
 // Hand-tuned cinematic camera shots (position, lookAt, fov, optional dollyTo, dutchTilt, speed)

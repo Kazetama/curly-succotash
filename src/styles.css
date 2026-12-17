@@ -443,7 +443,10 @@ html, body, #root {
 
 .title-card {
   max-width: 680px;
+  max-height: 92vh;
+  overflow-y: auto;
   text-align: center;
+  padding: 20px 26px;
 }
 
 .eyebrow {
@@ -1118,6 +1121,11 @@ html, body, #root {
   backdrop-filter: none;
 }
 
+.low-perf .panic-vignette {
+  box-shadow: none;
+  border: 6px solid rgba(205, 28, 28, 0.78);
+}
+
 /* Graphics Quality Picker on Title Screen */
 .quality-picker {
   background: rgba(0, 0, 0, 0.28);
@@ -1181,5 +1189,196 @@ html, body, #root {
   color: #b7a89a;
   line-height: 1.4;
 }
+
+/* Fullscreen Recommendation Banner on Title Screen */
+.fullscreen-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: rgba(109, 163, 184, 0.12);
+  border: 1px solid rgba(109, 163, 184, 0.38);
+  border-radius: 9px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  color: #d7ebf3;
+  margin-bottom: 14px;
+  text-align: left;
+}
+
+.fs-btn {
+  background: rgba(109, 163, 184, 0.25);
+  border: 1px solid #7ec0d9;
+  color: #eef8fc;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fs-btn:hover {
+  background: rgba(109, 163, 184, 0.42);
+}
+
+/* Screen Flash & Panic Vignette Pulse (pure opacity, GPU friendly) */
+.screen-flash {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+}
+
+.screen-flash.white {
+  background: rgba(255, 248, 232, 0.72);
+}
+
+.screen-flash.red {
+  background: rgba(195, 24, 24, 0.62);
+}
+
+.screen-flash.dark {
+  background: rgba(3, 5, 7, 0.96);
+}
+
+.panic-vignette {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 26;
+  box-shadow: inset 0 0 110px rgba(190, 22, 22, 0.65);
+  animation: panicPulse 0.75s ease-in-out infinite;
+}
+
+@keyframes panicPulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.95; }
+}
+
+/* Timed Panic Choice Bar inside DialogueBox */
+.panic-timer-wrap {
+  position: relative;
+  height: 22px;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(220, 60, 60, 0.75);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+
+.panic-timer-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #a81e1e, #e64545);
+  transition: width 0.06s linear;
+}
+
+.panic-timer-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fff3f3;
+}
+
+/* Rapid-Tap Padlock QTE Overlay */
+.qte-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 20px 16px 76px;
+  pointer-events: none;
+}
+
+.qte-card {
+  pointer-events: auto;
+  width: min(560px, 100%);
+  background: rgba(16, 8, 9, 0.94);
+  border: 2px solid #d94141;
+  border-radius: 14px;
+  padding: 18px 20px;
+  text-align: center;
+}
+
+.qte-alert {
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #ff7b7b;
+  margin-bottom: 6px;
+  animation: blink 0.6s infinite;
+}
+
+.qte-sub {
+  font-size: 13px;
+  color: #e8dcdc;
+  margin-bottom: 14px;
+}
+
+.qte-meters {
+  text-align: left;
+  margin-bottom: 16px;
+}
+
+.qte-meter-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #e6d7c7;
+  margin-bottom: 4px;
+}
+
+.qte-meter-row.danger {
+  color: #ff9e9e;
+}
+
+.qte-bar-bg {
+  height: 12px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.qte-bar-fill {
+  height: 100%;
+  transition: width 0.06s linear;
+}
+
+.qte-bar-fill.lock {
+  background: #e5a34c;
+}
+
+.qte-bar-fill.threat {
+  background: #d93636;
+}
+
+.qte-mash-btn {
+  width: 100%;
+  background: #d94141;
+  color: #fff;
+  border: 2px solid #ff9e9e;
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  letter-spacing: 0.04em;
+}
+
+.qte-mash-btn.hit {
+  transform: scale(0.97);
+  background: #f2aa4c;
+  color: #1c1008;
+  border-color: #fff0c2;
+}
+
 
 
